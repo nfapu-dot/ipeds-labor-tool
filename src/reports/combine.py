@@ -68,20 +68,25 @@ US_AREA = 'US'
 # Saturation ratio caveat — surfaced in the Streamlit tab AND the Excel
 # disclosure sheet. The ratio is a directional signal, NOT a precise
 # supply/demand measure. Per docs/PHASE_PLAN.md §Phase 6.
-SATURATION_CAVEAT = (
-    'Saturation ratio = annual program completions ÷ annual labor openings. '
-    'DIRECTIONAL SIGNAL ONLY — not a precise supply/demand measure. Caveats: '
-    '(1) Completions reflect your award-level filter, but openings span ALL '
-    'degree levels of the linked SOC occupations. '
-    '(2) Completions count graduates PRODUCED BY institutions in the geography; '
-    'openings count jobs LOCATED IN the geography. Graduates move across state '
-    'lines, so the two are not a closed system. '
-    '(3) The CIP-SOC crosswalk is many-to-many — openings attributed to one CIP '
-    'overlap with openings attributed to other CIPs. Do NOT sum the ratio across '
-    'CIPs. '
-    '(4) Source vintages differ: completions 2024; BLS openings 2024–2034; '
-    'CA EDD openings 2023–2033.'
-)
+def _saturation_caveat(end_year: int, provisional_years: Optional[List[int]] = None) -> str:
+    """Saturation caveat with the completions vintage filled in dynamically."""
+    completions_vintage = f'completions {end_year}'
+    if provisional_years and end_year in provisional_years:
+        completions_vintage += ' (PROVISIONAL — subject to NCES revision)'
+    return (
+        'Saturation ratio = annual program completions ÷ annual labor openings. '
+        'DIRECTIONAL SIGNAL ONLY — not a precise supply/demand measure. Caveats: '
+        '(1) Completions reflect your award-level filter, but openings span ALL '
+        'degree levels of the linked SOC occupations. '
+        '(2) Completions count graduates PRODUCED BY institutions in the geography; '
+        'openings count jobs LOCATED IN the geography. Graduates move across state '
+        'lines, so the two are not a closed system. '
+        '(3) The CIP-SOC crosswalk is many-to-many — openings attributed to one CIP '
+        'overlap with openings attributed to other CIPs. Do NOT sum the ratio across '
+        'CIPs. '
+        f'(4) Source vintages differ: {completions_vintage}; BLS openings 2024–2034; '
+        'CA EDD openings 2023–2033.'
+    )
 
 
 def _saturation_reading(ratio: float) -> str:
@@ -122,7 +127,7 @@ def build_saturation_view(
         selected completions but openings unavailable (EDD covers CA only).
       - If primary_state == 'US': the national row already covers it.
 
-    Heavily caveated — see SATURATION_CAVEAT.
+    Heavily caveated — see _saturation_caveat().
     """
     cols = ['CIP Code', 'CIP Title', 'Geography', 'Annual Completions',
             'Annual Openings', 'Completions per Opening',
@@ -858,6 +863,24 @@ def build_combined_dataset(
         end_year=end_year,
     )
 
+    # Completions vintage — added to the labor-side vintage dict so the
+    # Disclosure sheet / tab discloses the IPEDS release status alongside the
+    # labor sources. Provisional years come from config/years.yaml.
+    provisional_years = completions['years_cfg'].get('provisional_years', [])
+    completions_vintage = f'IPEDS Completions {start_year}–{end_year}'
+    prov_in_range = [y for y in provisional_years if start_year <= y <= end_year]
+    if prov_in_range:
+        prov_str = ', '.join(str(y) for y in prov_in_range)
+        completions_vintage += (
+            f' ({prov_str} PROVISIONAL — Provisional Release, subject to NCES revision)'
+        )
+    vintage = dict(labor['vintage'])
+    vintage['completions'] = completions_vintage
+    vintage['disclosure'] = (
+        f'{completions_vintage}. ' + vintage.get('disclosure', '')
+    )
+    labor = {**labor, 'vintage': vintage}
+
     return {
         'completions': completions,
         'labor': labor,
@@ -867,7 +890,7 @@ def build_combined_dataset(
         'labor_aggregated_filtered': labor_aggregated_filtered,
         'unmatched_filtered': unmatched_filtered,
         'saturation': saturation,
-        'saturation_caveat': SATURATION_CAVEAT,
+        'saturation_caveat': _saturation_caveat(end_year, provisional_years),
         'primary_state': primary_state,
         'label': label,
     }

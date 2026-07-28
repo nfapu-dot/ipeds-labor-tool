@@ -71,6 +71,12 @@ def _read_table(
 ) -> pd.DataFrame:
     """Route by extension. CSVs use latin-1 per IPEDS quirk rules.
 
+    EXCEPTION: IPEDS files from the 2025 provisional release onward ship as
+    UTF-8 with a byte-order mark (BOM). Read those as utf-8-sig — under
+    latin-1 the BOM corrupts the first header ('UNITID' → 'ï»¿UNITID'),
+    which breaks `usecols` and every downstream join. Detected by sniffing
+    the first 3 bytes; BOM-less files keep the latin-1 path unchanged.
+
     `usecols` restricts the read to specific columns. The Completions A files
     carry ~60 race/sex breakdown columns the engine never uses; reading only
     the required columns keeps memory in bounds on a constrained host (the
@@ -81,7 +87,10 @@ def _read_table(
         # Default to the first sheet unless caller specifies one.
         df = pd.read_excel(path, dtype=dtype, sheet_name=sheet_name or 0, usecols=usecols)
     elif suffix == '.csv':
-        df = pd.read_csv(path, encoding='latin-1', dtype=dtype, low_memory=False, usecols=usecols)
+        with open(path, 'rb') as f:
+            has_bom = f.read(3) == b'\xef\xbb\xbf'
+        encoding = 'utf-8-sig' if has_bom else 'latin-1'
+        df = pd.read_csv(path, encoding=encoding, dtype=dtype, low_memory=False, usecols=usecols)
     else:
         raise ValueError(f'Unsupported file extension for {path.name}: {path.suffix}')
     return _clean_columns(df)
@@ -116,7 +125,16 @@ def load_years_config(config_path: Path) -> dict:
         raise ValueError(
             f'cagr_start_year={start} and cagr_end_year={end} must both be in years={years}'
         )
-    return {'years': list(years), 'cagr_start_year': start, 'cagr_end_year': end}
+    provisional = cfg.get('provisional_years') or []
+    bad = [y for y in provisional if y not in years]
+    if bad:
+        raise ValueError(f'provisional_years {bad} not in years={years}')
+    return {
+        'years': list(years),
+        'cagr_start_year': start,
+        'cagr_end_year': end,
+        'provisional_years': list(provisional),
+    }
 
 
 def load_cip_filter_config(config_path: Path) -> dict:

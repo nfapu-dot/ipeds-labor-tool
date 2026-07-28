@@ -319,6 +319,12 @@ def render_sidebar(v1_data: dict) -> Optional[dict]:
         f'Years: {years_cfg["years"][0]}–{years_cfg["years"][-1]}  '
         f'(CAGR {years_cfg["cagr_start_year"]} → {years_cfg["cagr_end_year"]})'
     )
+    _prov = years_cfg.get('provisional_years', [])
+    if _prov:
+        st.sidebar.caption(
+            f'⚠️ {", ".join(str(y) for y in _prov)} data is IPEDS '
+            'PROVISIONAL (subject to NCES revision).'
+        )
 
     generate = st.sidebar.button(
         'Generate Combined Report', type='primary', use_container_width=True,
@@ -712,6 +718,7 @@ def _render_disclosure_tab(vintage: dict, saturation_caveat: str = '') -> None:
     st.markdown('**Vintage map**')
     st.dataframe(
         pd.DataFrame([
+            ('IPEDS Completions', vintage.get('completions', '')),
             ('OEWS', vintage.get('oews', '')),
             ('BLS Projections', vintage.get('projections', '')),
             ('CA EDD', vintage.get('edd', '')),

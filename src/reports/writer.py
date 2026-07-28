@@ -138,6 +138,7 @@ def _write_disclosure(
         ('Report label', label),
         ('Primary geography', primary_state),
         ('Aggregation mode', vintage.get('aggregation_mode', '')),
+        ('IPEDS Completions vintage', vintage.get('completions', '')),
         ('OEWS vintage', vintage.get('oews', '')),
         ('BLS Projections vintage', vintage.get('projections', '')),
         ('CA EDD vintage', vintage.get('edd', '')),
