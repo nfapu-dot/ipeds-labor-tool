@@ -3,7 +3,8 @@ labor.loaders.projections — BLS Employment Projections (national, 10-year).
 
 Loads the 'Occupational projections' table from the BLS workbook downloaded
 from https://www.bls.gov/emp/. The currently-bundled vintage is
-**2024–2034** (released August 2025).
+**2025–2035** (released 27 August 2026). Headers are matched by pattern, so
+the previous 2024–2034 file layout still loads.
 
 Schema returned (long format, one row per detailed SOC):
 
@@ -24,9 +25,9 @@ Schema returned (long format, one row per detailed SOC):
     work_experience              str     Typical work experience required
     on_the_job_training          str     Typical OJT category
     percent_self_employed_base   float   % self-employed at base year (decimal)
-    base_year                    int     e.g., 2024
-    target_year                  int     e.g., 2034
-    vintage                      str     'BLS Projections 2024-2034'
+    base_year                    int     e.g., 2025
+    target_year                  int     e.g., 2035
+    vintage                      str     'BLS Projections 2025-2035'
 
 Notes on the source format:
 - Sheet 'Table 1.2' is the primary; the first row is a title (skip via skiprows=1).
@@ -48,8 +49,8 @@ import pandas as pd
 
 DEFAULT_SHEET = 'Table 1.2'
 
-# Source-column → canonical-column rename. Source column names are very long;
-# this also drops the [footnote] suffixes.
+# LEGACY reference: the 2024–2034 vintage's exact headers. Renaming now runs
+# through _build_rename_map (pattern-based); this dict is kept for documentation.
 _RENAMES = {
     '2024 National Employment Matrix code': 'SOCCode',
     '2024 National Employment Matrix title': 'SOCTitle',
@@ -98,6 +99,54 @@ def _coerce_float(value: object) -> float:
         return float('nan')
 
 
+# Year-agnostic header patterns → canonical names. BLS embeds the vintage year in
+# its headers ('Employment, 2025', 'Employment change, percent, 2025–35') and
+# varies punctuation between releases ('Percent self employed' vs
+# 'Percent self-employed'; a '[1]' footnote on the wage column in some years).
+_FIXED_RENAMES = {
+    'Typical education needed for entry': 'education_entry',
+    'Work experience in a related occupation': 'work_experience',
+    'Typical on-the-job training needed to attain competency in the occupation': 'on_the_job_training',
+}
+
+
+def _build_rename_map(columns, base_year: int, target_year: int) -> dict:
+    """Map this vintage's source headers to canonical column names."""
+    out: dict = {}
+    for col in columns:
+        name = re.sub(r'\[\d+\]', '', str(col)).strip()
+        if name in _FIXED_RENAMES:
+            out[col] = _FIXED_RENAMES[name]
+        elif re.fullmatch(r'\d{4} National Employment Matrix code', name):
+            out[col] = 'SOCCode'
+        elif re.fullmatch(r'\d{4} National Employment Matrix title', name):
+            out[col] = 'SOCTitle'
+        elif (m := re.fullmatch(r'Employment, (\d{4})', name)):
+            out[col] = 'employment_base' if int(m.group(1)) == base_year else 'employment_target'
+        elif (m := re.fullmatch(r'Employment distribution, percent, (\d{4})', name)):
+            out[col] = ('employment_distribution_base' if int(m.group(1)) == base_year
+                        else 'employment_distribution_target')
+        elif name.startswith('Employment change, numeric,'):
+            out[col] = 'employment_change_numeric'
+        elif name.startswith('Employment change, percent,'):
+            out[col] = 'employment_change_pct'
+        elif re.fullmatch(r'Occupational openings, .* annual average', name):
+            out[col] = 'openings_annual_avg'
+        elif re.fullmatch(r'Median annual wage, dollars, \d{4}', name):
+            out[col] = 'median_annual_wage_base'
+        elif re.fullmatch(r'Percent self[- ]employed, \d{4}', name):
+            out[col] = 'percent_self_employed_base'
+    return out
+
+
+def latest_projections_path(projections_dir: Path) -> Path:
+    """Return the newest occupation_<BASE>-<TARGET>.xlsx in the directory."""
+    files = sorted(Path(projections_dir).glob('occupation_*.xlsx'))
+    if not files:
+        raise FileNotFoundError(f'no occupation_*.xlsx in {projections_dir}')
+    return files[-1]
+
+
 def _detect_year_range(path: Path) -> tuple[int, int]:
     """Pull base/target years from the source's column headers."""
     # Read just the column row to inspect.
@@ -126,7 +175,7 @@ def load_projections(
     Load BLS national projections from the supplied workbook.
 
     Returns a long-format DataFrame with one row per detailed (Line item) SOC.
-    For the 2024-2034 vintage that's typically 832 rows.
+    For the 2025-2035 vintage that's 831 rows (832 for 2024-2034).
     """
     if path is None:
         raise ValueError('path is required')
@@ -136,8 +185,9 @@ def load_projections(
     df = pd.read_excel(path, sheet_name=sheet, dtype=str, skiprows=1)
     detailed = df[df.get('Occupation type') == 'Line item'].copy()
 
-    # Rename only columns that exist (defensive in case BLS adds/removes columns).
-    rename_map = {k: v for k, v in _RENAMES.items() if k in detailed.columns}
+    # Rename by pattern so the loader survives each new BLS vintage (the year is
+    # embedded in the source headers and small punctuation changes are common).
+    rename_map = _build_rename_map(detailed.columns, base_year, target_year)
     detailed = detailed.rename(columns=rename_map)
 
     # Coerce numerics.
@@ -150,6 +200,9 @@ def load_projections(
     for col in _PCT_COLS:
         if col in detailed.columns:
             detailed[col] = detailed[col] / 100.0
+
+    if 'SOCTitle' in detailed.columns:
+        detailed['SOCTitle'] = detailed['SOCTitle'].str.strip()
 
     detailed['base_year'] = base_year
     detailed['target_year'] = target_year

@@ -75,7 +75,7 @@ path keeps them harmlessly; the labor path drops them). Full structure in
 | Source | File / access | Provides | Vintage |
 |---|---|---|---|
 | BLS OEWS | `oews/national_M2025_dl.xlsx`, `state_M2025_dl.xlsx` | Wages + employment by SOC, national + 50 states | May 2025 |
-| BLS Projections | `projections/occupation_2024-2034.xlsx` (Table 1.2) | 10-yr growth %, annual openings, median wage | 2024–2034 |
+| BLS Projections | `projections/occupation_2025-2035.xlsx` (Table 1.2) | 10-yr growth %, annual openings, median wage | 2025–2035 |
 | CA EDD | `edd/edd_long_term_occ_projections_2023-2033.xlsx` | CA growth, openings, wages | 2023–2033 |
 | Census ACS | API (key in `.env`), cached to `census/` | State population, 18–24 cohort, attainment | ACS 5-yr 2023 |
 

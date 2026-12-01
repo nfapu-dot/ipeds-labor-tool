@@ -7,7 +7,7 @@ for column lists. Suppressed / sentinel values are normalized to NaN.
 
 Sources (vintages as of 2026-05-28):
 - oews        BLS OEWS May 2025 (wages + employment by SOC × state)
-- projections BLS Employment Projections 2024-2034 (national)
+- projections BLS Employment Projections 2025-2035 (national)
 - edd         CA EDD Long-term Occupational Projections 2023-2033
 - census      Census ACS via API (state demographics)
 

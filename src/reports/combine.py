@@ -348,7 +348,7 @@ def build_labor_layer(
 
     oews_df = oews_loader.load_oews(oews_loader.OEWSPaths.from_dir(raw_labor))
     proj_df = projections_loader.load_projections(
-        raw_labor / 'projections' / 'occupation_2024-2034.xlsx',
+        projections_loader.latest_projections_path(raw_labor / 'projections'),
     )
     edd_df = edd_loader.load_edd(
         raw_labor / 'edd' / 'edd_long_term_occ_projections_2023-2033.xlsx',

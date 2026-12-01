@@ -13,12 +13,12 @@ import pandas as pd  # noqa: E402
 
 from labor.loaders import projections  # noqa: E402
 
-PATH = PROJECT_ROOT / 'data' / 'raw_labor' / 'projections' / 'occupation_2024-2034.xlsx'
+PATH = projections.latest_projections_path(PROJECT_ROOT / 'data' / 'raw_labor' / 'projections')
 
 
-def test_loads_832_detailed_rows() -> None:
+def test_loads_831_detailed_rows() -> None:
     df = projections.load_projections(PATH)
-    assert len(df) == 832, f'expected 832 detailed rows; got {len(df)}'
+    assert len(df) == 831, f'expected 831 detailed rows (2025-2035 vintage); got {len(df)}'
 
 
 def test_all_socs_are_6_digit() -> None:
@@ -28,8 +28,8 @@ def test_all_socs_are_6_digit() -> None:
 
 def test_year_range_detected() -> None:
     df = projections.load_projections(PATH)
-    assert df['base_year'].unique().tolist() == [2024]
-    assert df['target_year'].unique().tolist() == [2034]
+    assert df['base_year'].unique().tolist() == [2025]
+    assert df['target_year'].unique().tolist() == [2035]
 
 
 def test_percent_change_normalized_to_decimal() -> None:
@@ -38,19 +38,21 @@ def test_percent_change_normalized_to_decimal() -> None:
     Loader divides by 100 → 0.061. Test by comparing against a known fast-grower.
     """
     df = projections.load_projections(PATH)
-    # Wind turbine service technicians (49-9081) — fastest-growing occupation.
+    # Wind turbine service technicians (49-9081) — a known fast-grower
+    # (~29.5% in the 2025-2035 vintage; ~49.9% in 2024-2034).
     wind = df[df['SOCCode'] == '49-9081']
     assert len(wind) == 1
     pct = wind.iloc[0]['employment_change_pct']
-    # Source says ~49.9% growth; normalized → 0.499.
-    assert 0.3 <= pct <= 0.6, f'expected decimal ~0.5; got {pct}'
+    # Source stores e.g. 29.5; normalized → 0.295. A value above 1 would mean
+    # the percent was not divided by 100.
+    assert 0.2 <= pct <= 0.6, f'expected a decimal between 0.2 and 0.6; got {pct}'
 
 
 def test_known_rn_row_present() -> None:
     df = projections.load_projections(PATH)
     rn = df[df['SOCCode'] == '29-1141']
     assert len(rn) == 1
-    # ~3.39M nurses in 2024 (stored as 3391.0 thousand)
+    # ~3.47M nurses in 2025 (stored as 3465.4 thousand)
     assert 3000 <= rn.iloc[0]['employment_base'] <= 4000, (
         f'RN base employment off: {rn.iloc[0]["employment_base"]}'
     )
@@ -68,7 +70,7 @@ def test_openings_column_populated() -> None:
 
 def test_vintage_string_set() -> None:
     df = projections.load_projections(PATH)
-    assert df['vintage'].unique().tolist() == ['BLS Projections 2024-2034']
+    assert df['vintage'].unique().tolist() == ['BLS Projections 2025-2035']
 
 
 def _run_all() -> int:

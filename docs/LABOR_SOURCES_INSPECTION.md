@@ -87,6 +87,8 @@ CA has 830 total rows in the state file; 807 at `O_GROUP=detailed`. Reasonable �
 
 ### File
 
+> **Vintage update, 1 December 2026.** The bundled file is now `data/raw_labor/projections/occupation_2025-2035.xlsx` (BLS release of 27 August 2026; 414 KB, same 12 sheets; 831 detailed occupations). Header differences from the 2024–2034 file inspected below: every year label moves forward one year (`Employment, 2025`, `2025–35`), `Percent self employed` is now `Percent self-employed`, the wage column has no `[1]` footnote, and occupation titles carry leading spaces. The loader matches headers by pattern and strips titles, so both layouts load. The inspection notes below describe the 2024–2034 file as originally inspected.
+
 `data/raw_labor/projections/occupation_2024-2034.xlsx` — 407 KB, 12 sheets (Index + Tables 1.1–1.12, skipping 1.7).
 
 ### Sheet usage decision

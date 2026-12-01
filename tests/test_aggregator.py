@@ -36,7 +36,7 @@ def _data() -> dict:
             oews.OEWSPaths.from_dir(root / 'data' / 'raw_labor')
         )
         _CACHE['proj'] = projections.load_projections(
-            root / 'data' / 'raw_labor' / 'projections' / 'occupation_2024-2034.xlsx'
+            projections.latest_projections_path(root / 'data' / 'raw_labor' / 'projections')
         )
         _CACHE['edd'] = edd.load_edd(
             root / 'data' / 'raw_labor' / 'edd'

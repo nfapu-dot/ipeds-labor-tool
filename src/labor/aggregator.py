@@ -48,7 +48,7 @@ Schema (median / employment_weighted modes):
     # BLS Projections (national; same value for every state row of a CIP)
     bls_employment_change_pct        float  Aggregated growth rate (decimal)
     bls_openings_annual_avg          float  Aggregated annual openings (thousands)
-    bls_median_wage_base             float  Aggregated 2024 median wage
+    bls_median_wage_base             float  Aggregated base-year median wage
 
     # CA EDD (only meaningful when PRIM_STATE == 'CA')
     ca_employment_change_pct         float
@@ -66,7 +66,7 @@ Schema (median / employment_weighted modes):
 The vintage dict has shape:
     {
       'oews': 'May 2025',
-      'projections': 'BLS Projections 2024-2034',
+      'projections': 'BLS Projections 2025-2035',
       'edd': 'CA EDD Long-term 2023-2033',
       'census': 'Census ACS 5-year 2023',
       'crosswalk': 'NCES CIP 2020 → SOC 2018',

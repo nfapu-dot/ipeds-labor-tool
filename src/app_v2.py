@@ -696,13 +696,13 @@ def _render_definitions_tab(varlist_df: pd.DataFrame) -> None:
          'USE THIS for wage analysis. In Labor View it appears with Source = "BLS OEWS".',
          'BLS OEWS May 2025'),
         ('Median Annual Wage — Source: BLS Projections',
-         'National base-year (2024) wage carried inside the projection dataset. Close to OEWS '
+         'National base-year (2025) wage carried inside the projection dataset. Close to OEWS '
          'but a year older and national-only — it is reference/context for the projection, '
          'not a second wage estimate. In Labor View it appears with Source = "BLS Projections".',
-         'BLS Projections 2024-2034'),
+         'BLS Projections 2025-2035'),
         ('Total Employment', 'Detailed-occupation employment count from OEWS.', 'BLS OEWS May 2025'),
-        ('Projected 10-yr Growth % (BLS)', 'National projected % change in employment, base→target year (shown as %).', 'BLS Projections 2024-2034'),
-        ('Annual Openings (BLS national)', 'National avg annual openings (growth + exits + transfers), absolute count.', 'BLS Projections 2024-2034'),
+        ('Projected 10-yr Growth % (BLS)', 'National projected % change in employment, base→target year (shown as %).', 'BLS Projections 2025-2035'),
+        ('Annual Openings (BLS national)', 'National avg annual openings (growth + exits + transfers), absolute count.', 'BLS Projections 2025-2035'),
         ('Projected 10-yr Growth % (CA)', 'California-only projected % change in employment.', 'CA EDD 2023-2033'),
         ('Annual Openings (CA)', 'CA annual openings = EDD 10-yr total ÷ 10, absolute count.', 'CA EDD 2023-2033'),
         ('Median Annual Wage (CA)', 'EDD CA median annual wage (Q1 2025 reference).', 'CA EDD 2023-2033'),
