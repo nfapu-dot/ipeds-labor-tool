@@ -34,6 +34,7 @@ STYLER_ROW_THRESHOLD = 2000
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT / 'src'))
 
+import auth_cas  # noqa: E402
 from core import crosswalk as core_crosswalk  # noqa: E402
 from joiner import (  # noqa: E402  type: ignore[import-not-found]
     build_cip_title_lookup,
@@ -1203,6 +1204,46 @@ def render_results(selections: dict, maps: dict) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Sign-in (only where the host turns it on — see auth_cas)
+# ---------------------------------------------------------------------------
+
+def require_sign_in() -> Optional[str]:
+    """
+    Returns the signed-in account name, or None when sign-in is off for this
+    host. Where sign-in is on and the visitor is not signed in, shows the
+    sign-in link and stops — nothing else on the page is built.
+    """
+    cfg = auth_cas.config()
+    if cfg is None:
+        return None
+    user = st.session_state.get('cas_user')
+    params = {k: st.query_params[k] for k in st.query_params}
+    service = auth_cas.service_url(cfg['base_url'], params)
+
+    if not user and auth_cas.TICKET_PARAM in params:
+        user = auth_cas.validate_ticket(cfg['server'], service, params[auth_cas.TICKET_PARAM])
+        if user:
+            st.session_state['cas_user'] = user
+    if auth_cas.TICKET_PARAM in st.query_params:
+        del st.query_params[auth_cas.TICKET_PARAM]   # a ticket works once; keep it out of shared links
+
+    if not user:
+        st.info('This tool is for Azusa Pacific University staff. Sign in with your APU account to continue.')
+        st.markdown(
+            f"<a href='{auth_cas.login_url(cfg['server'], service)}' target='_self' "
+            f"style='display:inline-block;background:{APU_BRICK_RED};color:#FFFFFF;"
+            "padding:0.6rem 1.2rem;border-radius:0.5rem;text-decoration:none;font-weight:600;'>"
+            'Sign in with APU</a>',
+            unsafe_allow_html=True,
+        )
+        st.stop()
+    if not auth_cas.is_allowed(user, cfg['allowed']):
+        st.warning(f'The account {user} does not have access to this tool. Ask Strategic Planning to add it.')
+        st.stop()
+    return user
+
+
+# ---------------------------------------------------------------------------
 # Entry point
 # ---------------------------------------------------------------------------
 
@@ -1221,6 +1262,8 @@ def main() -> None:
         unsafe_allow_html=True,
     )
 
+    user = require_sign_in()
+
     # Both data sets are read here, once, so the first report is as fast as the rest.
     with st.spinner('Loading completions, wage and projection data (about 20 seconds, first visit only)…'):
         v1_data = cached_load_v1_data()
@@ -1229,6 +1272,8 @@ def main() -> None:
 
     init_state_from_link(maps, v1_data['cip_cfg'])
     selections, generate = render_sidebar(v1_data, maps)
+    if user:
+        st.sidebar.caption(f'Signed in as {user}.')
 
     if generate or st.session_state.pop('_run_on_load', False):
         st.session_state['applied'] = selections

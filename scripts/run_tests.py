@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parent.parent
 TESTS = ROOT / 'tests'
 
 # Files that run the whole tool end to end (slow).
-SLOW = {'test_combine', 'test_v1_regression', 'test_app', 'test_brief'}
+SLOW = {'test_combine', 'test_v1_regression', 'test_app', 'test_brief', 'test_auth_cas'}
 
 
 def discover(names: List[str], fast: bool) -> List[Path]:

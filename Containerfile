@@ -20,6 +20,12 @@ ENV HOME=/tmp \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1
 
+# Sign-in through APU's single sign-on (see src/auth_cas.py). Anyone with a
+# campus account gets in; to limit it to named accounts, set CAS_ALLOWED_USERS
+# on the platform (comma-separated account names).
+ENV CAS_SERVER_URL=https://cas.apu.edu/cas \
+    APP_BASE_URL=https://ipeds-labor-tool.app.dev.apu.edu
+
 USER 1000
 EXPOSE 3000
 
