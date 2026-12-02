@@ -71,6 +71,11 @@ def test_ticket_is_checked_with_the_server() -> None:
     def unreachable(url):
         raise OSError('network down')
     assert auth_cas.validate_ticket(CAS, service, 'ST-123', unreachable) is None, 'no answer means not signed in'
+    assert 'could not be reached (OSError)' in auth_cas.last_failure
+    auth_cas.validate_ticket(CAS, service, 'ST-secret-value', lambda url: BAD)
+    assert 'INVALID_TICKET' in auth_cas.last_failure and 'ST-secret-value' not in auth_cas.last_failure
+    auth_cas.validate_ticket(CAS, service, 'ST-123', fetch)
+    assert auth_cas.last_failure == ''
 
 
 def test_optional_list_of_accounts() -> None:
@@ -144,6 +149,7 @@ def test_a_bad_ticket_stays_at_the_sign_in_page() -> None:
         at = _run(cip='51.2308', ticket='ST-forged')
     assert not at.tabs and any('Sign in with APU' in m.value for m in at.markdown)
     assert 'ticket' not in at.query_params
+    assert any('could not be confirmed' in w.value for w in at.warning)
 
 
 def test_account_list_is_enforced() -> None:

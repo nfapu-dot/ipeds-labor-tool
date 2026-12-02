@@ -67,18 +67,32 @@ def logout_url(server: str) -> str:
     return f'{server}/logout'
 
 
+# Why the most recent ticket check failed, in plain words ('' after a success).
+# Never contains the ticket itself.
+last_failure = ''
+
+
 def parse_validation(xml_text: str) -> Optional[str]:
     """The account name from a CAS serviceValidate reply, or None if the ticket was refused."""
+    global last_failure
     try:
         root = ET.fromstring(xml_text)
     except ET.ParseError:
+        last_failure = 'the sign-in server sent a reply that could not be read'
         return None
     success = root.find(f'{CAS_NAMESPACE}authenticationSuccess')
     if success is None:
+        failure = root.find(f'{CAS_NAMESPACE}authenticationFailure')
+        code = failure.get('code', '') if failure is not None else ''
+        last_failure = 'the sign-in server did not accept the ticket' + (f' ({code})' if code else '')
         return None
     user = success.find(f'{CAS_NAMESPACE}user')
     name = (user.text or '').strip() if user is not None else ''
-    return name or None
+    if not name:
+        last_failure = 'the sign-in server did not name an account'
+        return None
+    last_failure = ''
+    return name
 
 
 def _fetch(url: str) -> str:
@@ -89,11 +103,14 @@ def _fetch(url: str) -> str:
 def validate_ticket(server: str, service: str, ticket: str,
                     fetch: Callable[[str], str] = _fetch) -> Optional[str]:
     """Ask CAS whether a ticket is good for this address. Returns the account name or None."""
+    global last_failure
     query = urllib.parse.urlencode({'service': service, 'ticket': ticket}, quote_via=urllib.parse.quote)
     try:
-        return parse_validation(fetch(f'{server}/serviceValidate?{query}'))
-    except Exception:  # noqa: BLE001 — any failure to reach CAS means not signed in
+        reply = fetch(f'{server}/serviceValidate?{query}')
+    except Exception as e:  # noqa: BLE001 — any failure to reach CAS means not signed in
+        last_failure = f'the sign-in server could not be reached ({type(e).__name__})'
         return None
+    return parse_validation(reply)
 
 
 def is_allowed(user: str, allowed: List[str]) -> bool:

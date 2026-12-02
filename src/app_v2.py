@@ -1228,11 +1228,19 @@ def require_sign_in() -> Optional[str]:
         user = auth_cas.validate_ticket(cfg['server'], service, params[auth_cas.TICKET_PARAM])
         if user:
             st.session_state['cas_user'] = user
+        else:
+            # Say why, on the page and in the host's log (never the ticket itself).
+            reason = auth_cas.last_failure or 'the ticket was not confirmed'
+            print(f'sign-in not confirmed: {reason}', flush=True)
+            st.session_state['_sign_in_problem'] = reason
     if auth_cas.TICKET_PARAM in st.query_params:
         del st.query_params[auth_cas.TICKET_PARAM]   # a ticket works once; keep it out of shared links
 
     if not user:
         st.info('This tool is for Azusa Pacific University staff. Sign in with your APU account to continue.')
+        problem = st.session_state.pop('_sign_in_problem', '')
+        if problem:
+            st.warning(f'Your sign-in could not be confirmed: {problem}. Please try again.')
         st.markdown(
             f"<a href='{auth_cas.login_url(cfg['server'], service)}' target='_self' "
             f"style='display:inline-block;background:{APU_BRICK_RED};color:#FFFFFF;"
