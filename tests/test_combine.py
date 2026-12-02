@@ -1,278 +1,289 @@
 """
-tests/test_combine.py — end-to-end integration test for the v2 orchestrator.
+tests/test_combine.py — end-to-end checks on the combined workbook.
 
-Runs `python3 src/main_v2.py --state CA --cip 51.3801 52.0201 11.0701` to a
-temp directory and asserts the combined workbook has both the v1 sheets and
-the new v2 sheets, plus a sanity-check on the joined data.
+Runs the command line once per argument set (shared across tests) and reads
+the workbook back.
 
 Run standalone:
     python3 tests/test_combine.py
 """
 from __future__ import annotations
 
-import subprocess
+import re
 import sys
-import tempfile
-from pathlib import Path
 
 import pandas as pd
+import yaml
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-SRC = PROJECT_ROOT / 'src'
+from _helpers import PROJECT_ROOT, SRC, run_all, run_cli
 
-# Same CIP set used in the Phase 5 smoke-test. Small enough to run fast,
-# representative enough to exercise the labor join across SOC counts.
-V2_ARGS = ['--state', 'CA', '--cip', '51.3801', '52.0201', '11.0701']
+# Three programs with different numbers of linked occupations.
+MAIN_ARGS = ['--state', 'CA', '--cip', '51.3801', '52.0201', '11.0701']
+# The acceptance case: Physical Therapy links to two occupations.
+PT_ARGS = ['--state', 'CA', '--cip', '51.2308']
+PT_ONLY_ARGS = PT_ARGS + ['--soc', '29-1123']
+UNMATCHED_ARGS = ['--state', 'CA', '--cip', '01.0508']  # Taxidermy — no occupation link
+
+YEARS = yaml.safe_load((PROJECT_ROOT / 'config' / 'years.yaml').read_text())
+END_YEAR = str(YEARS['cagr_end_year'])
 
 
-def _run_v2(output_dir: Path) -> Path:
-    import os
-    cmd = [sys.executable, str(SRC / 'main_v2.py'), *V2_ARGS, '--output', str(output_dir)]
-    env = {
-        'PYTHONPATH': str(SRC),
-        'PATH': os.environ.get('PATH', '/usr/local/bin:/usr/bin:/bin'),
-    }
-    result = subprocess.run(
-        cmd, input='y\n', capture_output=True, text=True,
-        env=env, timeout=600, check=False,
-    )
-    if result.returncode != 0:
-        raise RuntimeError(
-            f'main_v2 exited {result.returncode}\nstdout:\n{result.stdout}\nstderr:\n{result.stderr}'
-        )
-    produced = sorted(output_dir.glob('*.xlsx'))
-    assert len(produced) == 1, f'expected 1 xlsx; got {produced}'
-    return produced[0]
+def _sheet(args, name, **kw) -> pd.DataFrame:
+    return pd.read_excel(run_cli(args), sheet_name=name, **kw)
 
+
+def _all_text(path) -> str:
+    """Every string in every cell of the workbook, plus sheet names and headers."""
+    xl = pd.ExcelFile(path)
+    chunks = list(xl.sheet_names)
+    for name in xl.sheet_names:
+        df = xl.parse(name, header=None, dtype=str)
+        chunks.extend(v for v in df.values.ravel() if isinstance(v, str))
+    return '\n'.join(chunks)
+
+
+# ---------------------------------------------------------------------------
+# Structure
+# ---------------------------------------------------------------------------
 
 def test_combined_workbook_has_all_expected_sheets() -> None:
-    with tempfile.TemporaryDirectory(prefix='ipeds_v2_test_') as tmp:
-        out = _run_v2(Path(tmp))
-        xl = pd.ExcelFile(out)
-        # v1 sheets (preserved verbatim) + v2 sheets (Phase 5 refactor for
-        # long-format + plain-English headers).
-        expected = {
-            # v1
-            'Institutions', 'Completions_2020', 'Completions_2021',
-            'Completions_2022', 'Completions_2023', 'Completions_2024',
-            'CAGR_by_Institution', 'Market_View', 'Definitions',
-            # v2
-            'Labor_View_Long', 'Labor_Detail_by_State',
-            'Combined_Wide_Drilldown', 'Labor_Flat_SOC_Level',
-            'Saturation_by_CIP', 'Unmatched_CIPs', 'Disclosure',
-        }
-        actual = set(xl.sheet_names)
-        missing = expected - actual
-        assert not missing, f'missing sheets: {missing}'
+    xl = pd.ExcelFile(run_cli(MAIN_ARGS))
+    expected = {f'Completions_{y}' for y in YEARS['years']} | {
+        'Institutions', 'CAGR_by_Institution', 'Market_View', 'Definitions',
+        'Labor_View_Long', 'Occupations_by_CIP', 'Labor_Detail_by_State',
+        'Combined_Wide_Drilldown', 'Labor_Flat_SOC_Level',
+        'Saturation_by_CIP', 'Unmatched_CIPs', 'Disclosure',
+    }
+    missing = expected - set(xl.sheet_names)
+    assert not missing, f'missing sheets: {missing}'
 
 
 def test_labor_view_long_has_plain_english_headers() -> None:
-    """The primary labor sheet should have human-readable columns."""
-    with tempfile.TemporaryDirectory(prefix='ipeds_v2_test_') as tmp:
-        out = _run_v2(Path(tmp))
-        lvl = pd.read_excel(out, sheet_name='Labor_View_Long',
-                            dtype={'CIP Code': str})
-        # Plain-English column names — no raw `wage_a_median` etc.
-        for col in ('CIP Code', 'CIP Title', 'Geography', 'Source', 'Metric', 'Value'):
-            assert col in lvl.columns, f'missing column: {col}'
-        # Long-format check: each row is one (CIP × Geography × Source × Metric) fact.
-        assert len(lvl) > 0
-        # Multiple Source values present (OEWS + Projections + EDD).
-        sources = set(lvl['Source'].dropna())
-        assert 'BLS OEWS' in sources
-        assert 'BLS Projections' in sources
-        # CA EDD only appears when CA is the primary state.
-        assert 'CA EDD' in sources, 'CA EDD rows should appear (primary state is CA)'
+    lvl = _sheet(MAIN_ARGS, 'Labor_View_Long', dtype={'CIP Code': str})
+    for col in ('CIP Code', 'CIP Title', 'Geography', 'Source', 'Metric', 'Value'):
+        assert col in lvl.columns, f'missing column: {col}'
+    assert len(lvl) > 0
+    sources = set(lvl['Source'].dropna())
+    assert {'BLS OEWS', 'BLS Projections', 'CA EDD'} <= sources, sources
 
+
+def test_no_technical_column_names_reach_the_workbook() -> None:
+    path = run_cli(MAIN_ARGS)
+    for name in ('Labor_Detail_by_State', 'Combined_Wide_Drilldown', 'Labor_Flat_SOC_Level',
+                 'Occupations_by_CIP', 'Saturation_by_CIP', 'Labor_View_Long'):
+        cols = [str(c) for c in pd.read_excel(path, sheet_name=name, nrows=1).columns]
+        raw = [c for c in cols if re.search(r'[a-z]_[a-z]|^[A-Z]+_[A-Z_0-9]+$', c)]
+        assert not raw, f'{name}: technical column names shown to the reader: {raw}'
+
+
+def test_no_version_or_process_language_in_the_workbook() -> None:
+    text = _all_text(run_cli(PT_ARGS))
+    banned = [r'\bv1\b', r'\bv2\b', r'\bPhase \d', r'\bSPEC\b', r'legacy', r'parallel to',
+              r'\bTODO\b', r'employment_weighted', r'refactor']
+    hits = [b for b in banned if re.search(b, text, flags=re.IGNORECASE)]
+    assert not hits, f'version or process language in the workbook: {hits}'
+
+
+# ---------------------------------------------------------------------------
+# Labor data sanity
+# ---------------------------------------------------------------------------
 
 def test_labor_long_data_sanity() -> None:
-    """Joined numbers triangulate — CA nursing wage > national, CA openings 5-30% of national."""
-    with tempfile.TemporaryDirectory(prefix='ipeds_v2_test_') as tmp:
-        out = _run_v2(Path(tmp))
-        lvl = pd.read_excel(out, sheet_name='Labor_View_Long',
-                            dtype={'CIP Code': str})
+    """CA nursing wage > national; CA openings are a sensible share of national."""
+    lvl = _sheet(MAIN_ARGS, 'Labor_View_Long', dtype={'CIP Code': str})
+    rn = lvl[lvl['CIP Code'] == '51.3801']
 
-        # CA nursing wage > national nursing wage (from OEWS rows)
-        rn_wage_ca = lvl[
-            (lvl['CIP Code'] == '51.3801')
-            & (lvl['Geography'] == 'CA')
-            & (lvl['Metric'] == 'Median Annual Wage')
-            & (lvl['Source'] == 'BLS OEWS')
-        ]
-        rn_wage_us = lvl[
-            (lvl['CIP Code'] == '51.3801')
-            & (lvl['Geography'] == 'U.S.')
-            & (lvl['Metric'] == 'Median Annual Wage')
-            & (lvl['Source'] == 'BLS OEWS')
-        ]
-        assert len(rn_wage_ca) == 1 and len(rn_wage_us) == 1
-        assert rn_wage_ca.iloc[0]['Value'] > rn_wage_us.iloc[0]['Value'], (
-            f'CA RN wage should exceed national; got CA={rn_wage_ca.iloc[0]["Value"]}, '
-            f'US={rn_wage_us.iloc[0]["Value"]}'
-        )
+    def one(geo, source, metric):
+        hit = rn[(rn['Geography'] == geo) & (rn['Source'] == source) & (rn['Metric'] == metric)]
+        assert len(hit) == 1, (geo, source, metric, len(hit))
+        return hit.iloc[0]['Value']
 
-        # CA EDD openings vs BLS national openings — CA should be a sensible fraction.
-        # Both are now stored as absolute annual counts (BLS normalized from thousands
-        # in build_labor_long_view), so no conversion needed.
-        rn_open_ca = lvl[
-            (lvl['CIP Code'] == '51.3801')
-            & (lvl['Source'] == 'CA EDD')
-            & (lvl['Metric'] == 'Annual Openings')
-        ]
-        rn_open_us = lvl[
-            (lvl['CIP Code'] == '51.3801')
-            & (lvl['Source'] == 'BLS Projections')
-            & (lvl['Metric'] == 'Annual Openings')
-        ]
-        assert len(rn_open_ca) == 1 and len(rn_open_us) == 1
-        ca_abs = rn_open_ca.iloc[0]['Value']
-        us_abs = rn_open_us.iloc[0]['Value']
-        # Sanity: BLS national openings should be far larger than CA's.
-        assert us_abs > 50_000, f'BLS national RN openings look too small: {us_abs}'
-        ratio = ca_abs / us_abs
-        assert 0.05 < ratio < 0.30, (
-            f'CA share of US openings should be 5-30%; got {ratio:.1%}'
-        )
+    assert one('CA', 'BLS OEWS', 'Median Annual Wage') > one('U.S.', 'BLS OEWS', 'Median Annual Wage')
+    us = one('U.S.', 'BLS Projections', 'Annual Openings')
+    ca = one('California', 'CA EDD', 'Annual Openings')
+    assert us > 50_000, f'national RN openings look too small (thousands not converted?): {us}'
+    assert 0.05 < ca / us < 0.30, f'CA share of U.S. openings should be 5-30%; got {ca / us:.1%}'
 
+
+def test_projections_wage_is_not_shown_twice() -> None:
+    lvl = _sheet(MAIN_ARGS, 'Labor_View_Long', dtype={'CIP Code': str})
+    dup = lvl[(lvl['Source'] == 'BLS Projections') & (lvl['Metric'] == 'Median Annual Wage')]
+    assert dup.empty, 'the projections base-year wage repeats the OEWS wage and must not be listed'
+
+
+# ---------------------------------------------------------------------------
+# Openings: per occupation, summed, whole jobs on every sheet
+# ---------------------------------------------------------------------------
+
+def _pt_occupations(args=PT_ARGS) -> pd.DataFrame:
+    return _sheet(args, 'Occupations_by_CIP', dtype={'CIP Code': str})
+
+
+def test_each_occupation_listed_with_its_own_openings_and_education() -> None:
+    occ = _pt_occupations()
+    rows = occ[occ['SOC Code'] != 'Total'].set_index('SOC Code')
+    assert set(rows.index) == {'29-1123', '25-1071'}, set(rows.index)
+    assert rows['Annual Openings (BLS national)'].nunique() == 2, 'each occupation needs its own figure'
+    assert rows['Typical Entry Education (BLS)'].notna().all()
+    total = occ[occ['SOC Code'] == 'Total'].iloc[0]
+    assert total['Annual Openings (BLS national)'] == rows['Annual Openings (BLS national)'].sum()
+    assert total['Annual Openings (CA)'] == rows['Annual Openings (CA)'].sum()
+
+
+def test_openings_are_counts_on_every_sheet() -> None:
+    """The same summed, whole-job figure must appear wherever openings are shown."""
+    path = run_cli(PT_ARGS)
+    occ = _pt_occupations()
+    total = occ[occ['SOC Code'] == 'Total'].iloc[0]
+    bls, ca = total['Annual Openings (BLS national)'], total['Annual Openings (CA)']
+    assert bls > 1_000 and ca > 100
+
+    detail = pd.read_excel(path, sheet_name='Labor_Detail_by_State')
+    assert (detail['Annual Openings (BLS national)'] == bls).all(), detail['Annual Openings (BLS national)'].tolist()
+    assert detail.loc[detail['State'] == 'CA', 'Annual Openings (CA)'].iloc[0] == ca
+
+    wide = pd.read_excel(path, sheet_name='Combined_Wide_Drilldown')
+    opening_cols = [c for c in wide.columns if 'openings' in c.lower() and not c.startswith('#')]
+    assert opening_cols == ['Annual Openings (CA)', 'Annual Openings (BLS national)'] or \
+        set(opening_cols) == {'Annual Openings (CA)', 'Annual Openings (BLS national)'}, opening_cols
+    assert (wide['Annual Openings (BLS national)'] == bls).all()
+    assert (wide['Annual Openings (CA)'] == ca).all()
+
+    flat = pd.read_excel(path, sheet_name='Labor_Flat_SOC_Level')
+    assert flat['Annual Openings (BLS national)'].min() > 1_000, 'per-occupation sheet still in thousands'
+
+    lvl = pd.read_excel(path, sheet_name='Labor_View_Long')
+    assert lvl[(lvl['Source'] == 'BLS Projections') & (lvl['Metric'] == 'Annual Openings')]['Value'].iloc[0] == bls
+
+    sat = pd.read_excel(path, sheet_name='Saturation_by_CIP')
+    assert sat.loc[sat['Geography'] == 'U.S. (national)', 'Annual Openings'].iloc[0] == bls
+    assert sat.loc[sat['Geography'] == 'California', 'Annual Openings'].iloc[0] == ca
+
+
+def test_choosing_occupations_changes_openings_and_saturation() -> None:
+    both = _pt_occupations()
+    only = _pt_occupations(PT_ONLY_ARGS)
+    counted = only[only['SOC Code'] != 'Total'].set_index('SOC Code')['Counted Toward Openings']
+    assert counted['29-1123'] == 'Yes' and counted['25-1071'] == 'No'
+    pt_bls = both[both['SOC Code'] == '29-1123']['Annual Openings (BLS national)'].iloc[0]
+    assert only[only['SOC Code'] == 'Total']['Annual Openings (BLS national)'].iloc[0] == pt_bls
+
+    sat_both = _sheet(PT_ARGS, 'Saturation_by_CIP')
+    sat_only = _sheet(PT_ONLY_ARGS, 'Saturation_by_CIP')
+    nat = lambda df: df[df['Geography'] == 'U.S. (national)'].iloc[0]  # noqa: E731
+    assert nat(sat_only)['Annual Openings'] == pt_bls
+    assert nat(sat_only)['Occupations Counted'] == 1 and nat(sat_both)['Occupations Counted'] == 2
+    assert nat(sat_only)['Completions per Opening'] > nat(sat_both)['Completions per Opening']
+
+    disc = _sheet(PT_ONLY_ARGS, 'Disclosure', header=None).astype(str)
+    row = disc[disc[0] == 'Occupations counted toward openings'].iloc[0]
+    assert '29-1123' in row[1] and '25-1071' not in row[1], row[1]
+
+
+# ---------------------------------------------------------------------------
+# Acceptance: CA + CIP 51.2308
+# ---------------------------------------------------------------------------
+
+def test_dpt_degrees_sit_under_professional_practice() -> None:
+    mv = _sheet(PT_ARGS, 'Market_View', dtype={'CIPCODE': str})
+    hit = mv[(mv['Geography'] == 'National') & (mv['Metric'] == 'Completions')
+             & mv['Award Level'].astype(str).str.contains("Doctor's degree - professional practice")]
+    assert len(hit) == 1, mv['Award Level'].unique().tolist()
+    national = hit.iloc[0][END_YEAR]
+    # Almost every Physical Therapy doctorate is the professional-practice DPT.
+    others = mv[(mv['Geography'] == 'National') & (mv['Metric'] == 'Completions')][END_YEAR].sum() - national
+    assert national > 10_000 and national > 5 * others, (national, others)
+    if END_YEAR == '2025':
+        assert national == 12_223, national
+
+
+def test_all_zero_rows_are_not_flagged_new_program() -> None:
+    cagr = _sheet(PT_ARGS, 'CAGR_by_Institution')
+    start, end = f"{YEARS['cagr_start_year']} Completions", f"{YEARS['cagr_end_year']} Completions"
+    both_zero = cagr[(cagr[start] == 0) & (cagr[end] == 0)]
+    assert len(both_zero) > 0, 'expected some all-zero rows in this selection'
+    assert (both_zero['Flag'] == 'No Completions').all(), both_zero['Flag'].value_counts().to_dict()
+    new = cagr[cagr['Flag'] == 'New Program']
+    assert ((new[start] == 0) & (new[end] > 0)).all()
+
+
+# ---------------------------------------------------------------------------
+# Market view, saturation, disclosure
+# ---------------------------------------------------------------------------
 
 def test_market_view_has_reported_program_rows() -> None:
-    """
-    Market_View sheet should carry BOTH program counts: degree-conferring
-    (CTOTALT>0) and all-reported (incl. 0-graduate). Reported >= degree-
-    conferring for every program (reported is a superset).
-    """
-    with tempfile.TemporaryDirectory(prefix='ipeds_v2_test_') as tmp:
-        out = _run_v2(Path(tmp))
-        mv = pd.read_excel(out, sheet_name='Market_View', dtype={'CIPCODE': str})
-        metrics = set(mv['Metric'].dropna())
-        assert 'Programs (degree-conferring)' in metrics, (
-            f'missing degree-conferring metric; got {metrics}'
-        )
-        assert 'Programs (all reported, incl. 0 graduates)' in metrics, (
-            f'missing all-reported metric; got {metrics}'
-        )
-        # For Nursing (51.3801) National in 2024: reported >= degree-conferring.
-        deg = mv[(mv['CIPCODE'] == '51.3801') & (mv['Geography'] == 'National')
-                 & (mv['Metric'] == 'Programs (degree-conferring)')]
-        rep = mv[(mv['CIPCODE'] == '51.3801') & (mv['Geography'] == 'National')
-                 & (mv['Metric'] == 'Programs (all reported, incl. 0 graduates)')]
-        assert len(deg) >= 1 and len(rep) >= 1
-        # Sum the latest-year column across award levels (multiple AWLEVEL rows).
-        deg_2024 = pd.to_numeric(deg['2024'], errors='coerce').sum()
-        rep_2024 = pd.to_numeric(rep['2024'], errors='coerce').sum()
-        assert rep_2024 >= deg_2024, (
-            f'reported ({rep_2024}) should be >= degree-conferring ({deg_2024})'
-        )
+    mv = _sheet(MAIN_ARGS, 'Market_View', dtype={'CIPCODE': str})
+    metrics = set(mv['Metric'].dropna())
+    assert 'Programs (degree-conferring)' in metrics, metrics
+    assert 'Programs (all reported, incl. 0 graduates)' in metrics, metrics
+    nursing = mv[(mv['CIPCODE'] == '51.3801') & (mv['Geography'] == 'National')]
+    deg = pd.to_numeric(nursing[nursing['Metric'] == 'Programs (degree-conferring)'][END_YEAR], errors='coerce').sum()
+    rep = pd.to_numeric(
+        nursing[nursing['Metric'] == 'Programs (all reported, incl. 0 graduates)'][END_YEAR], errors='coerce').sum()
+    assert rep >= deg > 0, (rep, deg)
 
 
 def test_saturation_sheet_present_and_sane() -> None:
-    """Saturation sheet: per-CIP completions/openings, long format, both geographies."""
-    with tempfile.TemporaryDirectory(prefix='ipeds_v2_test_') as tmp:
-        out = _run_v2(Path(tmp))
-        sat = pd.read_excel(out, sheet_name='Saturation_by_CIP', dtype={'CIP Code': str})
-        # Plain-English columns
-        for col in ('CIP Code', 'CIP Title', 'Geography', 'Annual Completions',
-                    'Annual Openings', 'Completions per Opening', 'Reading'):
-            assert col in sat.columns, f'missing saturation column: {col}'
-        # Both geographies present (CA primary state → California + U.S. rows)
-        geos = set(sat['Geography'].dropna())
-        assert any('California' in g for g in geos), f'expected a California row; got {geos}'
-        assert any('national' in g.lower() for g in geos), f'expected a national row; got {geos}'
-
-        # Nursing national: ratio should be a positive finite number.
-        rn_nat = sat[(sat['CIP Code'] == '51.3801') & (sat['Geography'] == 'U.S. (national)')]
-        assert len(rn_nat) == 1
-        ratio = rn_nat.iloc[0]['Completions per Opening']
-        assert ratio > 0, f'nursing national saturation should be positive; got {ratio}'
-        # Sanity: national nursing completions/openings is in a plausible band (0.1–10).
-        assert 0.1 < ratio < 10, f'nursing saturation implausible: {ratio}'
+    sat = _sheet(MAIN_ARGS, 'Saturation_by_CIP', dtype={'CIP Code': str})
+    for col in ('CIP Code', 'CIP Title', 'Geography', 'Annual Completions', 'Annual Openings',
+                'Occupations Counted', 'Completions per Opening', 'Reading'):
+        assert col in sat.columns, f'missing saturation column: {col}'
+    geos = set(sat['Geography'].dropna())
+    assert any('California' in g for g in geos) and any('national' in g.lower() for g in geos), geos
+    rn = sat[(sat['CIP Code'] == '51.3801') & (sat['Geography'] == 'U.S. (national)')]
+    assert len(rn) == 1
+    assert 0.1 < rn.iloc[0]['Completions per Opening'] < 10, rn.iloc[0]['Completions per Opening']
 
 
 def test_saturation_caveat_in_disclosure() -> None:
-    """The saturation caveat must appear on the Disclosure sheet."""
-    with tempfile.TemporaryDirectory(prefix='ipeds_v2_test_') as tmp:
-        out = _run_v2(Path(tmp))
-        disc = pd.read_excel(out, sheet_name='Disclosure', header=None)
-        text = disc.astype(str).agg(' '.join, axis=1).str.cat(sep=' ').lower()
-        for token in ('saturation ratio', 'directional signal', 'many-to-many',
-                      'graduates move'):
-            assert token in text, f'disclosure missing saturation caveat token: {token!r}'
+    disc = _sheet(MAIN_ARGS, 'Disclosure', header=None)
+    text = disc.astype(str).agg(' '.join, axis=1).str.cat(sep=' ').lower()
+    for token in ('saturation ratio', 'directional signal', 'many-to-many', 'graduates move',
+                  'sum across the linked occupations counted'):
+        assert token in text, f'disclosure missing saturation caveat token: {token!r}'
 
 
-def test_disclosure_sheet_populated() -> None:
-    with tempfile.TemporaryDirectory(prefix='ipeds_v2_test_') as tmp:
-        out = _run_v2(Path(tmp))
-        # Read with no header — Disclosure is a key-value layout.
-        disc = pd.read_excel(out, sheet_name='Disclosure', header=None)
-        text = disc.astype(str).agg(' '.join, axis=1).str.cat(sep=' ')
-        for token in ('OEWS', 'BLS Projections', 'EDD', 'Census',
-                      'employment_weighted', 'CIP-SOC', 'many-to-many'):
-            assert token in text, f'disclosure missing token: {token!r}'
+def test_disclosure_vintages_match_the_loaded_data() -> None:
+    """Every vintage on the Disclosure sheet must be what the loaders actually read."""
+    from labor.loaders import census, edd, oews, projections
+    raw = PROJECT_ROOT / 'data' / 'raw_labor'
+    expected = {
+        'BLS OEWS (wages, employment)': oews.vintage_from_path(oews.OEWSPaths.from_dir(raw).national),
+        'BLS Projections (national growth, openings)':
+            projections.load_projections(projections.latest_projections_path(raw / 'projections'))['vintage'].iloc[0],
+        'CA EDD (California growth, openings)': edd.load_edd(edd.latest_edd_path(raw / 'edd'))['vintage'].iloc[0],
+        'Census ACS (state population)': census.vintage_label(census.latest_bundled_year(raw / 'census')),
+    }
+    disc = _sheet(MAIN_ARGS, 'Disclosure', header=None).astype(str)
+    table = dict(zip(disc[0], disc[1]))
+    for field, value in expected.items():
+        assert table.get(field) == value, f'{field}: sheet says {table.get(field)!r}, data is {value!r}'
+    footer = disc[disc[0].str.startswith('Source vintages:')][0].iloc[0]
+    for value in expected.values():
+        assert value in footer, f'footer does not name {value!r}'
+    prov = YEARS.get('provisional_years') or []
+    comp = table['IPEDS Completions']
+    assert all(str(y) in comp for y in prov) and (('provisional' in comp) == bool(prov)), comp
+    # The caveat's openings windows come from the same list.
+    caveat = disc[disc[0].str.startswith('Saturation ratio =')][0].iloc[0]
+    for span in re.findall(r'\d{4}-\d{4}', expected['BLS Projections (national growth, openings)']
+                           + ' ' + expected['CA EDD (California growth, openings)']):
+        assert span.replace('-', '–') in caveat, f'caveat does not name {span}'
 
+
+# ---------------------------------------------------------------------------
+# Unmatched programs
+# ---------------------------------------------------------------------------
 
 def test_unmatched_cips_sheet_filtered_to_user_selection() -> None:
-    """
-    Per [[feedback-v2-ux-must-match-v1]], unmatched sheet must reflect the
-    user's CIP filter. Our test CIPs (51.3801, 52.0201, 11.0701) are all
-    matched, so the sheet should show 0 rows.
-    """
-    with tempfile.TemporaryDirectory(prefix='ipeds_v2_test_') as tmp:
-        out = _run_v2(Path(tmp))
-        um = pd.read_excel(out, sheet_name='Unmatched_CIPs', dtype={'CIP Code': str})
-        # All three test CIPs have SOC mappings → sheet should be empty.
-        assert len(um) == 0, (
-            f'expected 0 unmatched rows (all test CIPs are mapped); got {len(um)}'
-        )
+    um = _sheet(MAIN_ARGS, 'Unmatched_CIPs', dtype={'CIP Code': str})
+    assert len(um) == 0, f'expected 0 unmatched rows (all test CIPs are linked); got {len(um)}'
 
 
 def test_unmatched_cips_sheet_populated_when_user_picks_unmatched_cip() -> None:
-    """If the user explicitly selects an unmatched CIP (e.g. Taxidermy), it shows."""
-    import subprocess, os, sys
-    with tempfile.TemporaryDirectory(prefix='ipeds_v2_test_unmatched_') as tmp:
-        cmd = [
-            sys.executable, str(SRC / 'main_v2.py'),
-            '--state', 'CA',
-            '--cip', '01.0508',  # Taxidermy — unmatched in crosswalk
-            '--output', tmp,
-        ]
-        result = subprocess.run(
-            cmd, input='y\n', capture_output=True, text=True,
-            env={'PYTHONPATH': str(SRC),
-                 'PATH': os.environ.get('PATH', '/usr/local/bin:/usr/bin:/bin')},
-            timeout=600, check=False,
-        )
-        if result.returncode != 0:
-            raise RuntimeError(f'main_v2 exited {result.returncode}\nstderr:\n{result.stderr}')
-        out = sorted(Path(tmp).glob('*.xlsx'))[0]
-        um = pd.read_excel(out, sheet_name='Unmatched_CIPs', dtype={'CIP Code': str})
-        assert '01.0508' in set(um['CIP Code']), (
-            f'expected 01.0508 in unmatched; got {set(um["CIP Code"])}'
-        )
-
-
-def _run_all() -> int:
-    tests = [
-        (n, f) for n, f in globals().items()
-        if n.startswith('test_') and callable(f)
-    ]
-    failed = 0
-    for name, fn in tests:
-        try:
-            fn()
-            print(f'  PASS  {name}')
-        except AssertionError as e:
-            failed += 1
-            print(f'  FAIL  {name}: {e}', file=sys.stderr)
-        except Exception as e:
-            failed += 1
-            print(f'  ERROR {name}: {type(e).__name__}: {e}', file=sys.stderr)
-    print()
-    if failed:
-        print(f'{failed}/{len(tests)} tests failed', file=sys.stderr)
-        return 1
-    print(f'all {len(tests)} tests passed')
-    return 0
+    um = _sheet(UNMATCHED_ARGS, 'Unmatched_CIPs', dtype={'CIP Code': str})
+    assert '01.0508' in set(um['CIP Code']), set(um['CIP Code'])
 
 
 if __name__ == '__main__':
-    sys.exit(_run_all())
+    sys.exit(run_all(globals()))

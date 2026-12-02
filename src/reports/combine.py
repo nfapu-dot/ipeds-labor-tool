@@ -1,29 +1,30 @@
 """
-reports.combine — orchestrator joining v1 completions + v2 labor.
+reports.combine — orchestrator joining IPEDS completions with labor data.
 
 Public entry points:
 
     build_combined_dataset(...) -> dict
-        Runs v1's pipeline AND v2's labor pipeline, joins, returns a dict
-        containing every dataframe the writer needs.
+        Runs the completions pipeline and the labor pipeline, joins them, and
+        returns a dict containing every dataframe the writer and the app need.
 
     build_per_cip_combined_view(...) -> pd.DataFrame
-        Produces the joined per-(CIP, AWLEVEL) "Combined Market View" sheet —
-        v1's market view PLUS new labor columns (wage / growth / openings)
-        for the user's selected geography and for U.S. national.
+        One row per (CIP, AWLEVEL): the completions market view plus labor
+        columns (wage / growth / openings) for the selected geography and for
+        the U.S.
 
 Design notes:
-- The orchestrator imports v1's flat-layout modules (loader, joiner, aggregator
-  as v1_aggregator, reporter) AND v2's labor.* modules. v1's modules are NOT
-  modified — they're called as-is. See [[feedback-parallel-apps]].
+- The orchestrator imports the completions engine's flat-layout modules
+  (loader, joiner, aggregator, reporter) and the labor.* modules.
 - "Selected geography" = the single state the user picked (if any) OR 'US'.
   Multi-state selections collapse to 'US' for the labor join — too ambiguous
   to pick one state's labor stats for a multi-state market view.
-- Labor data is keyed on SOC; v1's market view is keyed on (CIP × AWLEVEL).
-  We use the labor aggregator's CIP-level rollup (employment-weighted across
-  linked SOCs) so labor columns can be joined directly on CIPCODE. Award
-  level doesn't affect labor stats (SOC doesn't vary by graduate's degree
-  level) — labor columns are repeated across AWLEVELs of the same CIP.
+- Labor data is keyed on SOC; the market view is keyed on (CIP × AWLEVEL).
+  Wages and growth use the labor aggregator's CIP-level rollup; openings are
+  the SUM across the linked occupations the user counts (all by default).
+  Award level doesn't affect labor stats — labor columns repeat across
+  AWLEVELs of the same CIP.
+- Every source year shown to the user comes from the vintage dict
+  (labor.vintages). No release year is typed in this module.
 """
 from __future__ import annotations
 
@@ -32,7 +33,7 @@ from typing import Dict, List, Optional
 
 import pandas as pd
 
-# v1 modules (flat layout under src/)
+# Completions engine modules (flat layout under src/)
 from aggregator import (  # type: ignore[import-not-found]
     apply_filters,
     compute_cagr_table,
@@ -53,9 +54,11 @@ from loader import (  # type: ignore[import-not-found]
     load_years_config,
 )
 
-# v2 modules
+# Labor modules
 from core import crosswalk as core_crosswalk
 from labor import aggregator as labor_aggregator
+from labor import occupations as labor_occupations
+from labor import vintages as labor_vintages
 from labor.loaders import oews as oews_loader
 from labor.loaders import projections as projections_loader
 from labor.loaders import edd as edd_loader
@@ -65,27 +68,29 @@ from labor.loaders import census as census_loader
 # Geographies handled specially in the join.
 US_AREA = 'US'
 
-# Saturation ratio caveat — surfaced in the Streamlit tab AND the Excel
-# disclosure sheet. The ratio is a directional signal, NOT a precise
-# supply/demand measure. Per docs/PHASE_PLAN.md §Phase 6.
-def _saturation_caveat(end_year: int, provisional_years: Optional[List[int]] = None) -> str:
-    """Saturation caveat with the completions vintage filled in dynamically."""
+# Saturation ratio caveat — surfaced in the app AND the Excel disclosure
+# sheet. The ratio is a directional signal, NOT a precise supply/demand measure.
+def _saturation_caveat(vintage: dict) -> str:
+    """Saturation caveat; every year in it comes from the vintage dict."""
+    end_year = vintage.get('completions_end_year', '')
     completions_vintage = f'completions {end_year}'
-    if provisional_years and end_year in provisional_years:
-        completions_vintage += ' (PROVISIONAL — subject to NCES revision)'
+    if end_year in (vintage.get('completions_provisional') or []):
+        completions_vintage += ' (provisional, subject to NCES revision)'
     return (
         'Saturation ratio = annual program completions ÷ annual labor openings. '
-        'DIRECTIONAL SIGNAL ONLY — not a precise supply/demand measure. Caveats: '
-        '(1) Completions reflect your award-level filter, but openings span ALL '
-        'degree levels of the linked SOC occupations. '
-        '(2) Completions count graduates PRODUCED BY institutions in the geography; '
-        'openings count jobs LOCATED IN the geography. Graduates move across state '
+        'It is a directional signal only, not a precise supply/demand measure. Caveats: '
+        '(1) Openings are the sum across the linked occupations counted (all linked '
+        'occupations unless you chose otherwise). Some linked occupations draw only a '
+        'small share of their hires from the program. '
+        '(2) Completions reflect your award-level filter, but openings span all '
+        'education levels of those occupations. '
+        '(3) Completions count graduates produced by institutions in the geography; '
+        'openings count jobs located in the geography. Graduates move across state '
         'lines, so the two are not a closed system. '
-        '(3) The CIP-SOC crosswalk is many-to-many — openings attributed to one CIP '
-        'overlap with openings attributed to other CIPs. Do NOT sum the ratio across '
-        'CIPs. '
-        f'(4) Source vintages differ: {completions_vintage}; BLS openings 2024–2034; '
-        'CA EDD openings 2023–2033.'
+        '(4) The CIP-SOC crosswalk is many-to-many — the same occupation is linked to '
+        'several programs. Do not sum the ratio across programs. '
+        f"(5) Source years differ: {completions_vintage}; BLS openings "
+        f"{vintage.get('projections_span', '')}; CA EDD openings {vintage.get('edd_span', '')}."
     )
 
 
@@ -111,7 +116,8 @@ def build_saturation_view(
     end_year: int,
 ) -> pd.DataFrame:
     """
-    Per-CIP saturation: annual completions ÷ annual labor openings.
+    Per-CIP saturation: annual completions ÷ annual labor openings, where
+    openings are the SUM across the linked occupations counted.
 
     Long format — one row per (CIP × geography). Completions are summed across
     the award levels present in the combined view (which already reflect the
@@ -130,7 +136,7 @@ def build_saturation_view(
     Heavily caveated — see _saturation_caveat().
     """
     cols = ['CIP Code', 'CIP Title', 'Geography', 'Annual Completions',
-            'Annual Openings', 'Completions per Opening',
+            'Annual Openings', 'Occupations Counted', 'Completions per Opening',
             'Median Annual Wage', 'Reading']
     if combined_market_view.empty:
         return pd.DataFrame(columns=cols)
@@ -163,6 +169,8 @@ def build_saturation_view(
         ca_open = _first(g, 'LABOR_CA_OPENINGS_ANNUAL')
         sel_wage = _first(g, 'LABOR_WAGE_MEDIAN_SEL')
         nat_wage = _first(g, 'LABOR_WAGE_MEDIAN_NAT')
+        bls_n = _first(g, 'LABOR_BLS_OPENINGS_SOC_COUNT')
+        ca_n = _first(g, 'LABOR_CA_OPENINGS_SOC_COUNT')
 
         # National row — always.
         nat_ratio = _ratio(nat_compl, bls_open)
@@ -171,6 +179,7 @@ def build_saturation_view(
             'Geography': 'U.S. (national)',
             'Annual Completions': nat_compl,
             'Annual Openings': bls_open,
+            'Occupations Counted': bls_n,
             'Completions per Opening': nat_ratio,
             'Median Annual Wage': nat_wage,
             'Reading': _saturation_reading(nat_ratio),
@@ -184,6 +193,7 @@ def build_saturation_view(
                 'Geography': 'California',
                 'Annual Completions': sel_compl,
                 'Annual Openings': ca_open,
+                'Occupations Counted': ca_n,
                 'Completions per Opening': ca_ratio,
                 'Median Annual Wage': sel_wage,
                 'Reading': _saturation_reading(ca_ratio),
@@ -194,6 +204,7 @@ def build_saturation_view(
                 'Geography': f'{primary_state} (state openings unavailable)',
                 'Annual Completions': sel_compl,
                 'Annual Openings': float('nan'),
+                'Occupations Counted': float('nan'),
                 'Completions per Opening': float('nan'),
                 'Median Annual Wage': sel_wage,
                 'Reading': 'No state-level openings data (EDD covers CA only)',
@@ -334,8 +345,14 @@ def build_labor_layer(
     "national" default for the combined view). To get a per-state slice
     pass e.g. ['US', 'CA'].
 
-    Returns a dict with the raw loaded frames, the aggregated frame, the
-    flat frame (for drilldown), and the vintage_dict.
+    Each source is the newest file in its folder (see the loaders). Returns a
+    dict with the raw loaded frames, the aggregated frame, the per-occupation
+    frame (for drilldown), and the vintage dict.
+
+    `aggregation_mode='flat'` asks for no combining. The per-occupation frame
+    is always returned, so for the one-row-per-program frame flat falls back to
+    the employment-weighted rollup; otherwise the join to completions would
+    repeat every program once per occupation.
     """
     raw_labor = project_root / 'data' / 'raw_labor'
     dict_dir = project_root / 'data' / 'dictionary'
@@ -350,15 +367,18 @@ def build_labor_layer(
     proj_df = projections_loader.load_projections(
         projections_loader.latest_projections_path(raw_labor / 'projections'),
     )
-    edd_df = edd_loader.load_edd(
-        raw_labor / 'edd' / 'edd_long_term_occ_projections_2023-2033.xlsx',
-    )
-    cens_df = census_loader.load_census()
+    edd_df = edd_loader.load_edd(edd_loader.latest_edd_path(raw_labor / 'edd'))
+    cens_df = census_loader.load_census(cache_dir=raw_labor / 'census')
 
+    rollup_mode = (
+        labor_aggregator.MODE_WEIGHTED
+        if aggregation_mode == labor_aggregator.MODE_FLAT else aggregation_mode
+    )
     aggregated, vintage = labor_aggregator.aggregate_cip_labor(
         cw, oews_df, proj_df, edd_df, cens_df,
-        mode=aggregation_mode,
+        mode=rollup_mode,
         states=states,
+        project_root=project_root,
     )
     flat, _ = labor_aggregator.aggregate_cip_labor(
         cw, oews_df, proj_df, edd_df, cens_df,
@@ -378,8 +398,37 @@ def build_labor_layer(
         'flat': flat,
         'unmatched_cips': unmatched,
         'vintage': vintage,
-        'aggregation_mode': aggregation_mode,
+        'aggregation_mode': rollup_mode,
+        'states': list(states) if states else None,
     }
+
+
+def reaggregate_for_occupations(
+    labor: dict,
+    *,
+    cip_codes: Optional[List[str]],
+    soc_include: List[str],
+) -> pd.DataFrame:
+    """
+    Re-run the per-program rollup counting only the chosen occupations.
+
+    Used when the user narrows which linked occupations count. Returns the
+    same shape as labor['aggregated'], limited to cip_codes (all CIPs when
+    None). A program with none of its occupations counted has no row.
+    """
+    cw = labor['crosswalk']
+    keep = cw['SOCCode'].isin({str(s).strip() for s in soc_include})
+    if cip_codes:
+        keep &= cw['CIPCODE'].isin({str(c).strip() for c in cip_codes})
+    cw_sel = cw[keep]
+    if cw_sel.empty:
+        return labor['aggregated'].iloc[0:0].copy()
+    aggregated, _ = labor_aggregator.aggregate_cip_labor(
+        cw_sel, labor['oews'], labor['projections'], labor['edd'], labor['census'],
+        mode=labor['aggregation_mode'],
+        states=labor.get('states'),
+    )
+    return aggregated
 
 
 def build_labor_long_view(
@@ -401,8 +450,8 @@ def build_labor_long_view(
     Metric values: 'Median Annual Wage', '10-Year Growth %', 'Annual Openings',
         'Total Employment'.
 
-    Per [[feedback-v2-ux-must-match-v1]]: long format, plain English column
-    names, filtered to user's CIP selection.
+    Long format, plain English column names, filtered to the user's CIP
+    selection.
     """
     if labor_aggregated.empty:
         return pd.DataFrame(columns=[
@@ -444,20 +493,20 @@ def build_labor_long_view(
                              'Metric': metric_name, 'Value': v})
 
         # BLS Projections — national only. Emit only for the national row of
-        # each CIP to avoid duplicating the same value per state. `scale`
-        # normalizes BLS openings from thousands to absolute counts so every
-        # openings figure in the app is in the same unit as CA EDD.
+        # each CIP to avoid duplicating the same value per state. Openings are
+        # already whole jobs, summed across the linked occupations counted.
+        # (The projections file also carries a base-year wage; it repeats the
+        # OEWS national median, so it is not shown a second time.)
         if row.get('PRIM_STATE') == US_AREA:
-            for metric_col, metric_name, scale in (
-                ('bls_employment_change_pct', '10-Year Growth %', 1.0),
-                ('bls_openings_annual_avg', 'Annual Openings', 1000.0),
-                ('bls_median_annual_wage_base', 'Median Annual Wage', 1.0),
+            for metric_col, metric_name in (
+                ('bls_employment_change_pct', '10-Year Growth %'),
+                ('bls_openings_annual_avg', 'Annual Openings'),
             ):
                 v = row.get(metric_col)
                 if pd.notna(v):
                     rows.append({**base, 'Geography': 'U.S.',
                                  'Source': 'BLS Projections',
-                                 'Metric': metric_name, 'Value': v * scale})
+                                 'Metric': metric_name, 'Value': v})
 
         # CA EDD — only when this row is CA
         if row.get('PRIM_STATE') == 'CA':
@@ -675,8 +724,9 @@ def build_per_cip_combined_view(
             'tot_emp',
             'soc_count', 'linked_socs',
             'bls_employment_change_pct', 'bls_openings_annual_avg',
+            'bls_openings_soc_count',
             'ca_median_annual_wage', 'ca_employment_change_pct',
-            'ca_openings_annual_avg',
+            'ca_openings_annual_avg', 'ca_openings_soc_count',
             'state_pop_total', 'state_pop_18_24', 'state_bachelors_or_higher_pct',
         ]
         cols = [c for c in cols if c in sub.columns]
@@ -690,11 +740,10 @@ def build_per_cip_combined_view(
         'tot_emp': 'LABOR_TOT_EMP_SEL',
         'soc_count': 'LABOR_SOC_COUNT_SEL',
         'linked_socs': 'LABOR_LINKED_SOCS_SEL',
-        'bls_employment_change_pct': 'LABOR_BLS_GROWTH_PCT',  # national; same in SEL/NAT
-        'bls_openings_annual_avg': 'LABOR_BLS_OPENINGS_ANNUAL',
         'ca_median_annual_wage': 'LABOR_CA_MEDIAN_WAGE',
         'ca_employment_change_pct': 'LABOR_CA_GROWTH_PCT',
         'ca_openings_annual_avg': 'LABOR_CA_OPENINGS_ANNUAL',
+        'ca_openings_soc_count': 'LABOR_CA_OPENINGS_SOC_COUNT',
         'state_pop_total': 'STATE_POP_TOTAL_SEL',
         'state_pop_18_24': 'STATE_POP_18_24_SEL',
         'state_bachelors_or_higher_pct': 'STATE_BACHELORS_PCT_SEL',
@@ -707,11 +756,17 @@ def build_per_cip_combined_view(
         'tot_emp': 'LABOR_TOT_EMP_NAT',
         'soc_count': 'LABOR_SOC_COUNT_NAT',
         'linked_socs': 'LABOR_LINKED_SOCS_NAT',
+        # BLS projections are national, so they come from the national slice
+        # (a state slice can be missing a program the national slice has).
+        'bls_employment_change_pct': 'LABOR_BLS_GROWTH_PCT',
+        'bls_openings_annual_avg': 'LABOR_BLS_OPENINGS_ANNUAL',
+        'bls_openings_soc_count': 'LABOR_BLS_OPENINGS_SOC_COUNT',
         # Drop CA-only and population columns from the NAT slice — they aren't
         # state-context-meaningful for the national row.
     })
     nat_slice = nat_slice[[c for c in nat_slice.columns if not c.startswith('ca_')
                            and not c.startswith('state_')]]
+    sel_slice = sel_slice[[c for c in sel_slice.columns if not c.startswith('bls_')]]
 
     out = market_view_wide.merge(sel_slice, on='CIPCODE', how='left')
     # When primary_state is US, drop the duplicative SEL-side BLS/CA columns —
@@ -731,16 +786,8 @@ def build_per_cip_combined_view(
 
     out = out.merge(nat_slice, on='CIPCODE', how='left')
 
-    # Units normalization: BLS Projections reports employment + openings in
-    # THOUSANDS (per the source schema). EDD reports the same metrics in
-    # ABSOLUTE counts. The combined view standardizes on absolute counts so
-    # LABOR_BLS_OPENINGS_ANNUAL and LABOR_CA_OPENINGS_ANNUAL are directly
-    # comparable. Multiplying BLS columns by 1000 here keeps the underlying
-    # loader contract stable.
-    for bls_col in ('LABOR_BLS_OPENINGS_ANNUAL',):
-        if bls_col in out.columns:
-            out[bls_col] = out[bls_col] * 1000.0
-
+    # Openings columns are whole jobs already (converted once in the labor
+    # aggregator) — BLS and CA EDD figures are directly comparable here.
     out['LABOR_PRIMARY_STATE'] = primary_state
     return out
 
@@ -758,20 +805,24 @@ def build_combined_dataset(
     quiet: bool = True,
     v1_data: Optional[dict] = None,
     labor_layer: Optional[dict] = None,
+    soc_include: Optional[List[str]] = None,
 ) -> dict:
     """
-    Run both v1 and v2 pipelines, build the combined per-CIP view, and
-    return everything the writer needs.
+    Run the completions and labor pipelines, build the combined per-CIP view,
+    and return everything the writer needs.
 
-    Args mirror v1's CLI:
-      unitids       — selected institution UNITIDs (resolve via main_v2's CLI flags)
+    Args:
+      unitids       — selected institution UNITIDs
       cip_codes     — CIP filter list (None = use config default)
       award_levels  — AWLEVEL filter list (None = use config default)
       states        — geography filter for labor (default: ['US'])
       include_residual — include bare-2-digit CIP rollups (CIP 99 etc.)
-      aggregation_mode — labor aggregation: 'flat' / 'median' / 'employment_weighted'
+      aggregation_mode — how wages / growth are combined across occupations:
+                         'employment_weighted' / 'median' / 'flat'
       project_root  — repo root
       label         — filename suffix for the output
+      soc_include   — SOC codes that count toward openings (and the wage /
+                      growth rollup). None = every linked occupation counts.
 
     Performance injection (both optional; used by the Streamlit app, ignored
     by the CLI):
@@ -807,37 +858,60 @@ def build_combined_dataset(
             aggregation_mode=aggregation_mode,
         )
 
+    wanted_cips = {str(c).strip() for c in cip_codes} if cip_codes else None
+
+    # Per-program labor rollup. When the user narrowed which occupations
+    # count, re-run the rollup with only those occupations.
+    if soc_include is not None:
+        soc_include = sorted({str(c).strip() for c in soc_include})
+        labor_aggregated_filtered = reaggregate_for_occupations(
+            labor, cip_codes=cip_codes, soc_include=soc_include,
+        )
+    else:
+        labor_aggregated_filtered = labor['aggregated']
+        if wanted_cips:
+            labor_aggregated_filtered = labor_aggregated_filtered[
+                labor_aggregated_filtered['CIPCODE'].isin(wanted_cips)
+            ].reset_index(drop=True)
+
     combined_market_view = build_per_cip_combined_view(
         market_view_wide=completions['market_view_wide'],
-        labor_aggregated=labor['aggregated'],
+        labor_aggregated=labor_aggregated_filtered,
         primary_state=primary_state,
     )
 
-    # Long-format labor view — what the user actually wants to scan.
-    # Filtered to the user's CIPs (if any) so the table is relevant.
+    # Long-format labor view, filtered to the user's CIPs so the table is relevant.
     labor_long = build_labor_long_view(
-        labor_aggregated=labor['aggregated'],
+        labor_aggregated=labor_aggregated_filtered,
         primary_state=primary_state,
         cip_codes=cip_codes,
     )
 
-    # Filtered labor-aggregated (wide) for drilldown — same CIP filter.
-    labor_aggregated_filtered = labor['aggregated']
-    if cip_codes:
-        wanted = {str(c).strip() for c in cip_codes}
-        labor_aggregated_filtered = labor_aggregated_filtered[
-            labor_aggregated_filtered['CIPCODE'].isin(wanted)
+    # One row per program × linked occupation, each with its own figures.
+    occupation_detail = labor_occupations.build_occupation_detail(
+        crosswalk_df=labor['crosswalk'],
+        oews_df=labor['oews'],
+        projections_df=labor['projections'],
+        edd_df=labor['edd'],
+        cip_codes=cip_codes,
+        primary_state=primary_state,
+        soc_include=soc_include,
+    )
+
+    # Per-occupation source rows, limited to the user's CIPs.
+    labor_flat_filtered = labor['flat']
+    if wanted_cips:
+        labor_flat_filtered = labor_flat_filtered[
+            labor_flat_filtered['CIPCODE'].isin(wanted_cips)
         ].reset_index(drop=True)
 
     # Unmatched CIPs filtered to user's CIPs (if any)
     unmatched_filtered = labor['unmatched_cips']
-    if cip_codes:
-        wanted_set = {str(c).strip() for c in cip_codes}
-        unmatched_filtered = [u for u in unmatched_filtered if u in wanted_set]
+    if wanted_cips:
+        unmatched_filtered = [u for u in unmatched_filtered if u in wanted_cips]
 
     # Reported-program counts (incl. 0-graduate) — augment the market view long
-    # with two extra rows per program (Selected + National). v1's market view
-    # frame and code path are untouched; this is a v2-only augmentation.
+    # with two extra rows per program (Selected + National).
     start_year = completions['years_cfg']['cagr_start_year']
     end_year = completions['years_cfg']['cagr_end_year']
     years = list(range(start_year, end_year + 1))
@@ -863,34 +937,28 @@ def build_combined_dataset(
         end_year=end_year,
     )
 
-    # Completions vintage — added to the labor-side vintage dict so the
-    # Disclosure sheet / tab discloses the IPEDS release status alongside the
-    # labor sources. Provisional years come from config/years.yaml.
-    provisional_years = completions['years_cfg'].get('provisional_years', [])
-    completions_vintage = f'IPEDS Completions {start_year}–{end_year}'
-    prov_in_range = [y for y in provisional_years if start_year <= y <= end_year]
-    if prov_in_range:
-        prov_str = ', '.join(str(y) for y in prov_in_range)
-        completions_vintage += (
-            f' ({prov_str} PROVISIONAL — Provisional Release, subject to NCES revision)'
-        )
-    vintage = dict(labor['vintage'])
-    vintage['completions'] = completions_vintage
-    vintage['disclosure'] = (
-        f'{completions_vintage}. ' + vintage.get('disclosure', '')
+    # Add the completions release to the vintage list, so the Disclosure sheet
+    # and every caption name the IPEDS release alongside the labor sources.
+    vintage = labor_vintages.with_completions(
+        labor['vintage'], start_year, end_year,
+        completions['years_cfg'].get('provisional_years', []),
     )
     labor = {**labor, 'vintage': vintage}
 
     return {
         'completions': completions,
         'labor': labor,
+        'vintage': vintage,
         'combined_market_view': combined_market_view,
         'market_view_long_augmented': market_view_long_augmented,
         'labor_long': labor_long,
         'labor_aggregated_filtered': labor_aggregated_filtered,
+        'labor_flat_filtered': labor_flat_filtered,
+        'occupation_detail': occupation_detail,
+        'soc_include': soc_include,
         'unmatched_filtered': unmatched_filtered,
         'saturation': saturation,
-        'saturation_caveat': _saturation_caveat(end_year, provisional_years),
+        'saturation_caveat': _saturation_caveat(vintage),
         'primary_state': primary_state,
         'label': label,
     }

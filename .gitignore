@@ -29,6 +29,10 @@ data/raw_labor/oews/*.zip
 # scripts/build_processed_parquet.py). Kept locally to regenerate the parquet.
 # Excluding them keeps the repo under hosting file-size limits (e.g. HF Spaces).
 data/raw/c*_a.csv
+data/raw/c*_a_rv.csv
 
 # Claude Code local config
 .claude/
+
+# Session working files (logs, set-aside data, drafts) — never tracked.
+Claude outputs/

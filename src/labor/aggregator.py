@@ -47,12 +47,14 @@ Schema (median / employment_weighted modes):
 
     # BLS Projections (national; same value for every state row of a CIP)
     bls_employment_change_pct        float  Aggregated growth rate (decimal)
-    bls_openings_annual_avg          float  Aggregated annual openings (thousands)
+    bls_openings_annual_avg          float  Annual openings SUMMED across linked SOCs (count)
+    bls_openings_soc_count           int    Linked SOCs that have a BLS openings figure
     bls_median_wage_base             float  Aggregated base-year median wage
 
     # CA EDD (only meaningful when PRIM_STATE == 'CA')
     ca_employment_change_pct         float
-    ca_openings_annual_avg           float
+    ca_openings_annual_avg           float  Annual openings SUMMED across linked SOCs (count)
+    ca_openings_soc_count            int    Linked SOCs that have a CA EDD openings figure
     ca_median_annual_wage            float
 
     # Census (per-state context; no aggregation needed)
@@ -63,16 +65,15 @@ Schema (median / employment_weighted modes):
     # Methodology metadata (constant within a frame)
     aggregation_mode                 str    'median' | 'employment_weighted' | 'flat'
 
-The vintage dict has shape:
-    {
-      'oews': 'May 2025',
-      'projections': 'BLS Projections 2025-2035',
-      'edd': 'CA EDD Long-term 2023-2033',
-      'census': 'Census ACS 5-year 2023',
-      'crosswalk': 'NCES CIP 2020 → SOC 2018',
-      'aggregation_mode': 'employment_weighted',
-      'disclosure': '<full footer sentence>',
-    }
+Openings are never averaged. A program's graduates can fill openings in each
+linked occupation, so the program-level figure is the SUM of the occupations'
+openings, in whole jobs. (BLS publishes openings in thousands; they are
+converted to counts once, in _build_long_frame, and are counts everywhere
+downstream.) Wages and growth rates are rates, so they are combined by the
+selected mode.
+
+The vintage dict is built by labor.vintages.build_vintages — see that module
+for its keys.
 """
 from __future__ import annotations
 
@@ -80,6 +81,8 @@ from typing import Iterable, Optional, Tuple
 
 import numpy as np
 import pandas as pd
+
+from labor import vintages as labor_vintages
 
 # Mode constants
 MODE_FLAT = 'flat'
@@ -101,6 +104,9 @@ _PROJ_METRICS = (
     'median_annual_wage_base',
 )
 
+# BLS Projections reports employment and openings in thousands.
+BLS_THOUSANDS = 1000.0
+
 # Metrics aggregated from CA EDD (only flows through to PRIM_STATE='CA' rows).
 _EDD_METRICS = (
     'employment_change_pct',
@@ -113,15 +119,6 @@ _EDD_METRICS = (
 # Vintage disclosure
 # ---------------------------------------------------------------------------
 
-def _first_or_empty(series: pd.Series) -> str:
-    """Return the first non-null value as str, or empty string if none."""
-    try:
-        v = series.dropna().iloc[0]
-        return str(v)
-    except (IndexError, AttributeError):
-        return ''
-
-
 def _build_vintage_dict(
     oews_df: pd.DataFrame,
     projections_df: pd.DataFrame,
@@ -129,31 +126,14 @@ def _build_vintage_dict(
     census_df: pd.DataFrame,
     *,
     mode: str,
-    crosswalk_label: str = 'NCES CIP 2020 → SOC 2018',
+    crosswalk_label: str = labor_vintages.CROSSWALK_LABEL,
+    project_root=None,
 ) -> dict:
-    oews_vintage = _first_or_empty(oews_df['vintage']) if 'vintage' in oews_df.columns else ''
-    proj_vintage = _first_or_empty(projections_df['vintage']) if 'vintage' in projections_df.columns else ''
-    edd_vintage = _first_or_empty(edd_df['vintage']) if 'vintage' in edd_df.columns else ''
-    census_vintage = _first_or_empty(census_df['vintage']) if 'vintage' in census_df.columns else ''
-
-    disclosure = (
-        'Sources reflect the most recent release as of report date. Vintages: '
-        f'OEWS {oews_vintage}; {proj_vintage}; {edd_vintage}; {census_vintage}; '
-        f'Crosswalk {crosswalk_label}. Aggregation: {mode}. '
-        'CIP-SOC crosswalk is many-to-many with no NCES-published weights; '
-        'aggregation method chosen by tool, alternative methods may yield different results. '
-        'Year-over-year comparisons across sources are not valid without explicit normalization.'
+    """Thin wrapper kept for callers; the list itself lives in labor.vintages."""
+    return labor_vintages.build_vintages(
+        oews_df, projections_df, edd_df, census_df,
+        mode=mode, crosswalk_label=crosswalk_label, project_root=project_root,
     )
-
-    return {
-        'oews': oews_vintage,
-        'projections': proj_vintage,
-        'edd': edd_vintage,
-        'census': census_vintage,
-        'crosswalk': crosswalk_label,
-        'aggregation_mode': mode,
-        'disclosure': disclosure,
-    }
 
 
 # ---------------------------------------------------------------------------
@@ -219,9 +199,16 @@ def _build_long_frame(
 
     # 2. Add BLS Projections (national, SOC-keyed). Suffix to avoid collisions.
     proj_cols = ['SOCCode'] + [c for c in _PROJ_METRICS if c in projections_df.columns]
+    if 'education_entry' in projections_df.columns:
+        proj_cols.append('education_entry')
     proj = projections_df[proj_cols].rename(columns={
-        c: f'bls_{c}' for c in _PROJ_METRICS
+        **{c: f'bls_{c}' for c in _PROJ_METRICS},
+        'education_entry': 'bls_education_entry',
     })
+    # BLS publishes openings in thousands. Convert to whole jobs here, once,
+    # so every openings figure downstream is a count (same unit as CA EDD).
+    if 'bls_openings_annual_avg' in proj.columns:
+        proj['bls_openings_annual_avg'] = proj['bls_openings_annual_avg'] * BLS_THOUSANDS
     base = base.merge(proj, on='SOCCode', how='left')
 
     # 3. Add CA EDD (CA, SOC-keyed). Same shape merge; the aggregated builder
@@ -365,7 +352,45 @@ def _aggregate_group(
     return result
 
 
-def _build_aggregated(long_df: pd.DataFrame, *, mode: str, oews_df: pd.DataFrame) -> pd.DataFrame:
+def openings_by_cip(
+    crosswalk_df: pd.DataFrame,
+    projections_df: pd.DataFrame,
+    edd_df: pd.DataFrame,
+) -> pd.DataFrame:
+    """
+    Annual openings per CIP = the SUM of annual openings across its linked
+    SOCs, in whole jobs. One row per CIPCODE:
+
+        bls_openings_annual_avg   national (BLS Projections), count
+        bls_openings_soc_count    linked SOCs with a BLS figure
+        ca_openings_annual_avg    California (CA EDD), count
+        ca_openings_soc_count     linked SOCs with a CA EDD figure
+
+    Built straight from the crosswalk and the two projection sources, so an
+    occupation with no OEWS wage row still contributes its openings. A CIP
+    whose linked SOCs have no figure at all gets NaN, not 0.
+    """
+    cw = crosswalk_df[['CIPCODE', 'SOCCode']].drop_duplicates()
+    bls = (projections_df[['SOCCode', 'openings_annual_avg']]
+           .rename(columns={'openings_annual_avg': '_bls'}))
+    bls['_bls'] = bls['_bls'] * BLS_THOUSANDS
+    ca = (edd_df[['SOCCode', 'openings_annual_avg']]
+          .rename(columns={'openings_annual_avg': '_ca'}))
+    merged = cw.merge(bls, on='SOCCode', how='left').merge(ca, on='SOCCode', how='left')
+    grouped = merged.groupby('CIPCODE', sort=False)
+    out = pd.DataFrame({
+        'bls_openings_annual_avg': grouped['_bls'].sum(min_count=1),
+        'bls_openings_soc_count': grouped['_bls'].count(),
+        'ca_openings_annual_avg': grouped['_ca'].sum(min_count=1),
+        'ca_openings_soc_count': grouped['_ca'].count(),
+    })
+    return out.reset_index()
+
+
+def _build_aggregated(
+    long_df: pd.DataFrame, *, mode: str, oews_df: pd.DataFrame,
+    openings: Optional[pd.DataFrame] = None,
+) -> pd.DataFrame:
     """Per-(CIP, state) aggregation."""
     if long_df.empty:
         return pd.DataFrame()
@@ -385,7 +410,17 @@ def _build_aggregated(long_df: pd.DataFrame, *, mode: str, oews_df: pd.DataFrame
             group, mode=mode, weight_lookup=weight_lookup,
             cipcode=cipcode, prim_state=prim_state,
         ))
-    return pd.DataFrame(rows)
+    out = pd.DataFrame(rows)
+
+    # Openings are summed across linked occupations, never averaged — replace
+    # the mode-based figures computed above with the per-CIP sums.
+    if openings is not None and not out.empty:
+        out = out.drop(columns=['bls_openings_annual_avg', 'ca_openings_annual_avg'], errors='ignore')
+        out = out.merge(openings, on='CIPCODE', how='left')
+        non_ca = out['PRIM_STATE'] != 'CA'
+        out.loc[non_ca, 'ca_openings_annual_avg'] = np.nan
+        out.loc[non_ca, 'ca_openings_soc_count'] = np.nan
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -401,6 +436,7 @@ def aggregate_cip_labor(
     *,
     mode: str = MODE_WEIGHTED,
     states: Optional[Iterable[str]] = None,
+    project_root=None,
 ) -> Tuple[pd.DataFrame, dict]:
     """
     Build a per-(CIP, state) labor-market view in the requested mode.
@@ -427,6 +463,7 @@ def aggregate_cip_labor(
 
     vintage = _build_vintage_dict(
         oews_df, projections_df, edd_df, census_df, mode=mode,
+        project_root=project_root,
     )
 
     long = _build_long_frame(
@@ -437,7 +474,10 @@ def aggregate_cip_labor(
     if mode == MODE_FLAT:
         return _build_flat(long), vintage
 
-    aggregated = _build_aggregated(long, mode=mode, oews_df=oews_df)
+    aggregated = _build_aggregated(
+        long, mode=mode, oews_df=oews_df,
+        openings=openings_by_cip(crosswalk_df, projections_df, edd_df),
+    )
     return aggregated, vintage
 
 

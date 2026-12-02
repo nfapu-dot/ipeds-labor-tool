@@ -1,10 +1,13 @@
 """
 labor.loaders.oews — BLS OEWS (Occupational Employment and Wage Statistics).
 
-Loads the national and state workbooks released annually by BLS. Files come
-from https://www.bls.gov/oes/tables.htm; both ship as .zip archives that
-extract to a single .xlsx. The currently-bundled vintage is **May 2025**
-(release date 2026-05-15).
+Loads the national, state and (optionally) metropolitan-area workbooks
+released annually by BLS. Files come from https://www.bls.gov/oes/tables.htm;
+each ships as a .zip archive that extracts to a single .xlsx named
+national_M<YYYY>_dl.xlsx / state_M<YYYY>_dl.xlsx / MSA_M<YYYY>_dl.xlsx.
+`OEWSPaths.from_dir()` picks the newest year present and the release label
+("May <YYYY>") is read from the file name, so a new release loads without
+code changes.
 
 Schema returned (long format, one row per SOC × area):
 
@@ -26,7 +29,7 @@ Schema returned (long format, one row per SOC × area):
     suppression_flag  str      One of '**' (TOT_EMP not released), '*' (no estimate),
                                '#' (wage top-coded), or '' (clean cell). Joined-of any
                                flag encountered across columns for this row.
-    vintage           str      'May 2025' (or whatever the source release tag was)
+    vintage           str      'May 2025' (read from the file name)
 
 Suppression handling (per docs/LABOR_SOURCES_INSPECTION.md §1):
     - '**' marks TOT_EMP unreleased — tot_emp set to NaN.
@@ -42,6 +45,7 @@ extracted from their .zip archives.
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
@@ -82,18 +86,51 @@ _RENAMES = {
 }
 
 
+# Columns every OEWS workbook must carry; a missing one means the layout changed.
+REQUIRED_SOURCE_COLUMNS = ('OCC_CODE', 'OCC_TITLE', 'O_GROUP', 'TOT_EMP', 'A_MEAN', 'A_MEDIAN')
+
+_FILE_PATTERN = re.compile(r'^(national|state|MSA)_M(\d{4})_dl\.xlsx$', re.IGNORECASE)
+
+
+def _newest(oews_dir: Path, kind: str) -> Optional[Path]:
+    """Newest <kind>_M<YYYY>_dl.xlsx in the folder, or None."""
+    hits = []
+    for entry in Path(oews_dir).glob('*.xlsx'):
+        m = _FILE_PATTERN.match(entry.name)
+        if m and m.group(1).lower() == kind.lower():
+            hits.append((int(m.group(2)), entry))
+    return max(hits)[1] if hits else None
+
+
+def vintage_from_path(path: Path) -> str:
+    """'May 2025' from 'national_M2025_dl.xlsx'. OEWS reference month is always May."""
+    m = _FILE_PATTERN.match(Path(path).name)
+    if not m:
+        raise ValueError(f'OEWS: cannot read the release year from file name {Path(path).name!r}')
+    return f'May {m.group(2)}'
+
+
 @dataclass(frozen=True)
 class OEWSPaths:
-    """Default file paths for a v2 install (relative to project root)."""
+    """File paths for the newest OEWS release in a raw_labor folder."""
     national: Path
     state: Path
+    metro: Optional[Path] = None
 
     @classmethod
     def from_dir(cls, raw_labor_dir: Path) -> 'OEWSPaths':
-        return cls(
-            national=raw_labor_dir / 'oews' / 'national_M2025_dl.xlsx',
-            state=raw_labor_dir / 'oews' / 'state_M2025_dl.xlsx',
-        )
+        oews_dir = Path(raw_labor_dir) / 'oews'
+        national = _newest(oews_dir, 'national')
+        state = _newest(oews_dir, 'state')
+        if national is None or state is None:
+            raise FileNotFoundError(
+                f'OEWS: need national_M<YYYY>_dl.xlsx and state_M<YYYY>_dl.xlsx in {oews_dir}'
+            )
+        if vintage_from_path(national) != vintage_from_path(state):
+            raise ValueError(
+                f'OEWS: national ({national.name}) and state ({state.name}) are different releases'
+            )
+        return cls(national=national, state=state, metro=_newest(oews_dir, 'MSA'))
 
 
 def _coerce_numeric(value: object) -> tuple[float, str]:
@@ -134,7 +171,15 @@ def _read_oews_sheet(path: Path) -> pd.DataFrame:
     # The data sheet's name matches the file stem (e.g., 'national_M2025_dl').
     target = path.stem
     sheet = target if target in sheets else sheets[0]
-    return pd.read_excel(path, sheet_name=sheet, dtype=str)
+    df = pd.read_excel(path, sheet_name=sheet, dtype=str)
+    df.columns = [str(c).strip().upper() for c in df.columns]
+    missing = [c for c in REQUIRED_SOURCE_COLUMNS if c not in df.columns]
+    if missing:
+        raise ValueError(
+            f'OEWS: {path.name} is missing expected columns {missing}. '
+            f'Headers found: {list(df.columns)}'
+        )
+    return df
 
 
 def _normalize_oews(df: pd.DataFrame, *, area_kind: str, vintage: str) -> pd.DataFrame:
@@ -187,33 +232,33 @@ def _normalize_oews(df: pd.DataFrame, *, area_kind: str, vintage: str) -> pd.Dat
     return detailed[keep].reset_index(drop=True)
 
 
-def load_national(path: Optional[Path] = None, *, vintage: str = 'May 2025') -> pd.DataFrame:
+def load_national(path: Optional[Path] = None, *, vintage: Optional[str] = None) -> pd.DataFrame:
     """
     Load the OEWS national workbook.
 
     Returns long-format detail-only rows with `area_kind='national'` and
-    `PRIM_STATE='US'`. Typically ~830 rows for the May 2025 vintage.
+    `PRIM_STATE='US'`. Typically ~830 rows.
     """
     if path is None:
         raise ValueError('path is required (or pass an OEWSPaths.from_dir() result)')
     raw = _read_oews_sheet(path)
-    return _normalize_oews(raw, area_kind='national', vintage=vintage)
+    return _normalize_oews(raw, area_kind='national', vintage=vintage or vintage_from_path(path))
 
 
-def load_state(path: Optional[Path] = None, *, vintage: str = 'May 2025') -> pd.DataFrame:
+def load_state(path: Optional[Path] = None, *, vintage: Optional[str] = None) -> pd.DataFrame:
     """
     Load the OEWS state workbook (one file containing all 50 states + DC/PR/GU/VI).
 
-    Returns long-format detail-only rows. Typically ~36K rows for May 2025.
+    Returns long-format detail-only rows. Typically ~36K rows.
     Downstream code filters on `PRIM_STATE`.
     """
     if path is None:
         raise ValueError('path is required (or pass an OEWSPaths.from_dir() result)')
     raw = _read_oews_sheet(path)
-    return _normalize_oews(raw, area_kind='state', vintage=vintage)
+    return _normalize_oews(raw, area_kind='state', vintage=vintage or vintage_from_path(path))
 
 
-def load_oews(paths: Optional[OEWSPaths] = None, *, vintage: str = 'May 2025') -> pd.DataFrame:
+def load_oews(paths: Optional[OEWSPaths] = None, *, vintage: Optional[str] = None) -> pd.DataFrame:
     """
     Convenience: load both national and state, concatenate, return one frame.
 

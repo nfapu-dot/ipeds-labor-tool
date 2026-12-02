@@ -61,32 +61,33 @@ SCALE_GREEN = '63BE7B'
 CONTROL_LABELS = {1: 'Public', 2: 'Private nonprofit', 3: 'Private for-profit'}
 ICLEVEL_LABELS = {1: '4-year', 2: '2-year', 3: 'Less-than-2-year'}
 
-# Spec §Data Inputs lists 1–11. IPEDS files also use 17/18/19/20 in practice
-# (legacy doctorate composite + post-2010 doctorate subtypes). Documented here
-# so the Definitions tab is complete.
+# Award levels exactly as NCES labels them in the Completions data dictionary
+# (data/dictionary/varlist.xlsx, Frequencies sheet, variable AWLEVEL). Listed
+# shortest credential to longest. These are the only codes present in the
+# 2020-2025 Completions A files. tests/test_award_levels.py checks this dict
+# against the bundled dictionary, so a dictionary update that changes a label
+# fails the test instead of silently mislabeling a column.
 AWLEVEL_LABELS = {
-    1: 'Postsecondary award < 1 year',
-    2: 'Postsecondary award 1–2 years',
+    20: 'Certificates of less than 12 weeks',
+    21: 'Certificates of at least 12 weeks but less than 1 year',
+    2: 'Certificates of at least 1 but less than 2 years',
     3: "Associate's degree",
-    4: 'Postsecondary award 2–4 years',
+    4: 'Certificates of at least 2 but less than 4 years',
     5: "Bachelor's degree",
-    6: 'Post-baccalaureate certificate',
+    6: 'Postbaccalaureate certificate',
     7: "Master's degree",
     8: "Post-master's certificate",
-    9: 'Doctorate — research/scholarship',
-    10: 'Doctorate — professional practice',
-    11: 'Doctorate — other',
-    17: "Doctor's degree (legacy composite, pre-2010)",
-    18: "Doctor's degree — research/scholarship (legacy code)",
-    19: "Doctor's degree — professional practice (legacy code)",
-    20: "Doctor's degree — other (legacy code)",
+    17: "Doctor's degree - research/scholarship",
+    18: "Doctor's degree - professional practice",
+    19: "Doctor's degree - other",
 }
 
 CAGR_FLAG_DEFINITIONS = [
     ('OK', 'Both endpoints > 0; CAGR computed normally.'),
-    ('New Program', 'Start completions = 0; CAGR undefined (cannot divide).'),
+    ('New Program', 'Start completions = 0 and end completions > 0; CAGR undefined (cannot divide).'),
+    ('No Completions', 'Start and end completions are both 0; nothing to measure.'),
     ('Program Ended', 'Start > 0 and end = 0; CAGR shown as -100%.'),
-    ('Missing Data', 'Either endpoint is suppressed (<3) or absent from file; CAGR N/A.'),
+    ('Missing Data', 'Either endpoint is suppressed (<3) or not reported; CAGR N/A.'),
 ]
 
 # 2021 Carnegie Basic Classification — the C21BASIC column in HD files holds these codes.
@@ -394,7 +395,7 @@ def _prepare_definitions(varlist_df: Optional[pd.DataFrame]) -> pd.DataFrame:
             'Category': 'Award Level',
             'Code': code,
             'Label': label,
-            'Source': 'SPEC §AWLEVEL + IPEDS legacy codes',
+            'Source': 'NCES IPEDS Completions dictionary (AWLEVEL)',
         })
 
     # Section 3 — CONTROL codes
@@ -403,7 +404,7 @@ def _prepare_definitions(varlist_df: Optional[pd.DataFrame]) -> pd.DataFrame:
             'Category': 'Control',
             'Code': code,
             'Label': label,
-            'Source': 'SPEC §HD',
+            'Source': 'NCES IPEDS Institutional Characteristics (HD)',
         })
 
     # Section 4 — ICLEVEL codes
@@ -412,7 +413,7 @@ def _prepare_definitions(varlist_df: Optional[pd.DataFrame]) -> pd.DataFrame:
             'Category': 'Level (ICLEVEL)',
             'Code': code,
             'Label': label,
-            'Source': 'SPEC §HD',
+            'Source': 'NCES IPEDS Institutional Characteristics (HD)',
         })
 
     # Section 5 — Carnegie codes (2021 Basic Classification)
@@ -430,7 +431,7 @@ def _prepare_definitions(varlist_df: Optional[pd.DataFrame]) -> pd.DataFrame:
             'Category': 'CAGR Flag',
             'Code': code,
             'Label': label,
-            'Source': 'SPEC §Calculations',
+            'Source': 'Tool calculation',
         })
 
     return pd.DataFrame(rows, columns=['Category', 'Code', 'Label', 'Source'])

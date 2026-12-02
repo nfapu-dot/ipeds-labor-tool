@@ -18,7 +18,8 @@ Pipeline:
 CAGR formula:  (end / start) ** (1 / (end_year - start_year)) - 1
 
 Edge case flags (spec §Calculations):
-  start == 0                          → flag 'New Program',    CAGR NaN
+  start == 0 and end > 0 (or end NaN) → flag 'New Program',    CAGR NaN
+  start == 0 and end == 0             → flag 'No Completions', CAGR NaN
   start > 0 and end == 0              → flag 'Program Ended',  CAGR -1.0 (-100%)
   start NaN, OR start > 0 and end NaN → flag 'Missing Data',   CAGR NaN
   start > 0 and end > 0               → flag 'OK',             CAGR computed
@@ -39,6 +40,7 @@ console = Console()
 
 CAGR_FLAG_OK = 'OK'
 CAGR_FLAG_NEW = 'New Program'
+CAGR_FLAG_NONE = 'No Completions'
 CAGR_FLAG_ENDED = 'Program Ended'
 CAGR_FLAG_MISSING = 'Missing Data'
 
@@ -154,7 +156,13 @@ def vec_cagr(
     s_pos = (~s_nan) & (s > 0)
 
     flag[s_nan] = CAGR_FLAG_MISSING
-    flag[s_zero] = CAGR_FLAG_NEW
+    # Start of 0 is a new program only when the end year shows completions.
+    flag[s_zero & (~e_nan) & (e > 0)] = CAGR_FLAG_NEW
+    # Zero at both endpoints is not a new program: nothing was conferred at
+    # the start or the end, so there is no growth to describe.
+    flag[s_zero & (~e_nan) & (e == 0)] = CAGR_FLAG_NONE
+    # Start of 0 with no end-year record: the end is unknown.
+    flag[s_zero & e_nan] = CAGR_FLAG_MISSING
     flag[s_pos & e_nan] = CAGR_FLAG_MISSING
     flag[s_pos & (~e_nan) & (e == 0)] = CAGR_FLAG_ENDED
 

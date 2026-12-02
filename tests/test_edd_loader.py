@@ -11,15 +11,14 @@ sys.path.insert(0, str(PROJECT_ROOT / 'src'))
 
 from labor.loaders import edd  # noqa: E402
 
-PATH = (
-    PROJECT_ROOT / 'data' / 'raw_labor' / 'edd'
-    / 'edd_long_term_occ_projections_2023-2033.xlsx'
-)
+EDD_DIR = PROJECT_ROOT / 'data' / 'raw_labor' / 'edd'
+PATH = edd.latest_edd_path(EDD_DIR)
 
 
-def test_loads_676_detailed_rows() -> None:
+def test_loads_detailed_rows() -> None:
     df = edd.load_edd(PATH)
-    assert len(df) == 676, f'expected 676 detailed rows; got {len(df)}'
+    # Statewide files carry roughly 650-700 detailed occupations.
+    assert 600 <= len(df) <= 800, f'unexpected detailed row count: {len(df)}'
 
 
 def test_no_sentinel_row() -> None:
@@ -30,10 +29,13 @@ def test_no_sentinel_row() -> None:
     assert df['SOCCode'].str.match(r'^\d{2}-\d{4}$').all()
 
 
-def test_year_range_detected() -> None:
+def test_year_range_read_from_headers() -> None:
     df = edd.load_edd(PATH)
-    assert df['base_year'].unique().tolist() == [2023]
-    assert df['target_year'].unique().tolist() == [2033]
+    base, target = int(df['base_year'].iloc[0]), int(df['target_year'].iloc[0])
+    assert df['base_year'].nunique() == 1 and df['target_year'].nunique() == 1
+    assert target - base == 10, (base, target)
+    # The window in the file name must be the window in the headers.
+    assert f'{base}-{target}' in PATH.name, (PATH.name, base, target)
 
 
 def test_percent_change_is_decimal() -> None:
@@ -62,9 +64,75 @@ def test_openings_column_populated() -> None:
     assert pct > 0.95, f'too many NaN openings: {pct:.1%} populated'
 
 
-def test_vintage_string_set() -> None:
+def test_openings_are_annual_averages_of_the_period_total() -> None:
     df = edd.load_edd(PATH)
-    assert df['vintage'].unique().tolist() == ['CA EDD Long-term 2023-2033']
+    years = int(df['target_year'].iloc[0] - df['base_year'].iloc[0])
+    ok = (df['openings_annual_avg'] - df['openings_total_period'] / years).abs().fillna(0) < 1e-9
+    assert ok.all()
+
+
+def test_vintage_string_built_from_the_file() -> None:
+    df = edd.load_edd(PATH)
+    base, target = int(df['base_year'].iloc[0]), int(df['target_year'].iloc[0])
+    assert df['vintage'].unique().tolist() == [f'CA EDD Long-term {base}-{target}']
+    assert df['area_name'].iloc[0] == 'California'
+
+
+def test_zero_wages_are_treated_as_missing() -> None:
+    df = edd.load_edd(PATH)
+    assert not (df['median_annual_wage'] == 0).any()
+    assert not (df['median_hourly_wage'] == 0).any()
+
+
+# ---------------------------------------------------------------------------
+# Header tests — a new release or a layout change must be caught, not guessed.
+# ---------------------------------------------------------------------------
+
+def test_headers_from_a_future_window_still_map() -> None:
+    headers = [
+        'SOC Level[1]', 'SOC Code[2]', 'Occupational Title[3]',
+        'Base Year Employment Estimate 2031[4][5]', 'Projected Year Employment Estimate 2041',
+        'Numeric Change 2031-2041[6]', 'Percent-age Change 2031-2041',
+        'Exits [7]', 'Transfers [8]', 'Total Job Openings [9]',
+        'Median Hourly Wages [10]', 'Median Annual Wages [10]',
+        'Entry Level Education [11][12]', 'Work Experience [11][12]', 'On-the-Job Training [11][12]',
+    ]
+    mapped = set(edd._build_rename_map(headers).values())
+    assert set(edd.REQUIRED_COLUMNS) <= mapped, set(edd.REQUIRED_COLUMNS) - mapped
+    assert len(mapped) == 14
+
+
+def test_footnote_renumbering_does_not_break_the_mapping() -> None:
+    mapped = edd._build_rename_map(['SOC Code[9]', 'Median Annual\nWages [3]', 'Total Job\nOpenings[1]'])
+    assert set(mapped.values()) == {'SOCCode', 'median_annual_wage', 'openings_total_period'}
+
+
+def test_changed_layout_raises_a_clear_error() -> None:
+    import tempfile
+    import pandas as pd
+    raw = pd.read_excel(PATH, sheet_name='Occupational', header=None, dtype=str)
+    # Rename the openings header the way a redesigned workbook might.
+    header_row = raw.iloc[3].tolist()
+    idx = next(i for i, h in enumerate(header_row) if 'Total Job' in str(h))
+    raw.iat[3, idx] = 'Openings (all causes)'
+    with tempfile.TemporaryDirectory() as tmp:
+        bad = Path(tmp) / 'edd_long_term_occ_projections_2099-2109.xlsx'
+        raw.to_excel(bad, sheet_name='Occupational', header=False, index=False)
+        try:
+            edd.load_edd(bad)
+        except ValueError as e:
+            assert 'openings_total_period' in str(e)
+        else:
+            raise AssertionError('a missing openings column must raise ValueError')
+
+
+def test_latest_path_picks_the_newest_window() -> None:
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        for name in ('edd_long_term_occ_projections_2023-2033.xlsx',
+                     'edd_long_term_occ_projections_2024-2034.xlsx', 'notes.txt'):
+            (Path(tmp) / name).write_bytes(b'')
+        assert edd.latest_edd_path(Path(tmp)).name == 'edd_long_term_occ_projections_2024-2034.xlsx'
 
 
 def _run_all() -> int:

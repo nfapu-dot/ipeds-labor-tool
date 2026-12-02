@@ -142,6 +142,61 @@ def test_load_oews_combines_national_and_state() -> None:
 # Standalone runner
 # ---------------------------------------------------------------------------
 
+# ---------------------------------------------------------------------------
+# Release detection + header tests
+# ---------------------------------------------------------------------------
+
+def test_vintage_read_from_file_name() -> None:
+    assert oews.vintage_from_path(Path('national_M2031_dl.xlsx')) == 'May 2031'
+    df = oews.load_national(PATHS.national)
+    assert df['vintage'].unique().tolist() == [oews.vintage_from_path(PATHS.national)]
+
+
+def test_newest_release_is_picked() -> None:
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        d = Path(tmp) / 'oews'
+        d.mkdir()
+        for name in ('national_M2025_dl.xlsx', 'state_M2025_dl.xlsx',
+                     'national_M2026_dl.xlsx', 'state_M2026_dl.xlsx', 'MSA_M2026_dl.xlsx'):
+            (d / name).write_bytes(b'')
+        paths = oews.OEWSPaths.from_dir(Path(tmp))
+        assert paths.national.name == 'national_M2026_dl.xlsx'
+        assert paths.state.name == 'state_M2026_dl.xlsx'
+        assert paths.metro.name == 'MSA_M2026_dl.xlsx'
+
+
+def test_mismatched_releases_are_refused() -> None:
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        d = Path(tmp) / 'oews'
+        d.mkdir()
+        for name in ('national_M2026_dl.xlsx', 'state_M2025_dl.xlsx'):
+            (d / name).write_bytes(b'')
+        try:
+            oews.OEWSPaths.from_dir(Path(tmp))
+        except ValueError as e:
+            assert 'different releases' in str(e)
+        else:
+            raise AssertionError('national and state from different years must be refused')
+
+
+def test_missing_column_raises_a_clear_error() -> None:
+    """Header test: if BLS renames a column the load must fail loudly."""
+    import tempfile
+    df = pd.DataFrame({'OCC_CODE': ['29-1141'], 'OCC_TITLE': ['Registered Nurses'],
+                       'O_GROUP': ['detailed'], 'TOT_EMP': ['100'], 'A_MEAN': ['90000']})
+    with tempfile.TemporaryDirectory() as tmp:
+        bad = Path(tmp) / 'national_M2031_dl.xlsx'
+        df.to_excel(bad, sheet_name='national_M2031_dl', index=False)
+        try:
+            oews.load_national(bad)
+        except ValueError as e:
+            assert 'A_MEDIAN' in str(e)
+        else:
+            raise AssertionError('a missing A_MEDIAN column must raise ValueError')
+
+
 def _run_all() -> int:
     tests = [
         (name, fn) for name, fn in globals().items()

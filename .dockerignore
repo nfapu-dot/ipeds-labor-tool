@@ -11,9 +11,11 @@ __pycache__/
 .env.example
 # Raw completions CSVs (untracked anyway) — app reads data/processed/*.parquet.
 data/raw/c*_a.csv
+data/raw/c*_a_rv.csv
 data/raw_labor/oews/*.zip
 # Generated workbooks (recreated at runtime).
 output/reports/*.xlsx
 # Tests + local launcher aren't needed in the deployed image.
 tests/
 *.command
+Claude outputs/

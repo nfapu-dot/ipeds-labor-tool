@@ -1,0 +1,48 @@
+{
+  "built": "2026-12-01",
+  "note": "Which NCES release each year was built from. Written by scripts/build_processed_parquet.py; do not edit by hand.",
+  "years": {
+    "2020": {
+      "source_file": "c2020_a_rv.csv",
+      "release": "revised",
+      "first_major_rows": 268121,
+      "first_major_awards": 10416670,
+      "second_major_rows": 21712
+    },
+    "2021": {
+      "source_file": "c2021_a_rv.csv",
+      "release": "revised",
+      "first_major_rows": 274922,
+      "first_major_awards": 10633696,
+      "second_major_rows": 21443
+    },
+    "2022": {
+      "source_file": "c2022_a_rv.csv",
+      "release": "revised",
+      "first_major_rows": 279579,
+      "first_major_awards": 10617610,
+      "second_major_rows": 21476
+    },
+    "2023": {
+      "source_file": "c2023_a_rv.csv",
+      "release": "revised",
+      "first_major_rows": 282430,
+      "first_major_awards": 10598406,
+      "second_major_rows": 21030
+    },
+    "2024": {
+      "source_file": "c2024_a_rv.csv",
+      "release": "revised",
+      "first_major_rows": 287086,
+      "first_major_awards": 10913258,
+      "second_major_rows": 20739
+    },
+    "2025": {
+      "source_file": "c2025_a.csv",
+      "release": "provisional",
+      "first_major_rows": 292851,
+      "first_major_awards": 11403826,
+      "second_major_rows": 20715
+    }
+  }
+}

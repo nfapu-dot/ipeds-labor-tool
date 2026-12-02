@@ -1,111 +1,94 @@
-# Putting v2 on the web (Streamlit Community Cloud)
+# Putting the tool on the web (Hugging Face Spaces)
 
-This mirrors how **v1** is hosted: a public GitHub repo with the data committed,
-connected to a free **Streamlit Community Cloud** app. Once set up, every time you
-push a change to GitHub the live app redeploys itself automatically.
+The live app runs on a free Hugging Face Space:
 
-You only do the one-time setup below once. After that, "update the website" = push to GitHub.
+- App: <https://nforrey-ipeds-labor-tool.hf.space/>
+- Space page (build log, settings): <https://huggingface.co/spaces/nforrey/ipeds-labor-tool>
+- Source of record: <https://github.com/nfapu-dot/ipeds-labor-tool> (GitHub)
 
----
+GitHub holds the full project, tests included. The Space holds only what the running app
+needs. They are two separate copies with separate histories, so an update has two steps:
+push to GitHub, then upload to the Space.
 
-## What's already done (in this folder)
+## Why Hugging Face
 
-- Git repo initialized and everything committed locally — code **and** data.
-- `.env` (your Census API key) is **excluded** from the repo. It will never be pushed.
-- The app was hardened so it runs even before you add the Census key on the server
-  (it reads the bundled Census data cache). See "About the Census key" below.
+A broad report (every institution in a state, every program) needs about 1.8 GB of memory
+while it writes the Excel workbook. Hugging Face's free tier gives 16 GB. Streamlit
+Community Cloud's free tier stops at about 1 GB and ended those reports with an error.
 
-So the local folder is ready to push.
+## How the Space runs the app
 
----
+- The Space uses the **Docker** option. `Dockerfile` at the project root installs
+  `requirements.txt` and starts `streamlit run src/app_v2.py` on port 7860.
+- The block at the top of `README.md` (`sdk: docker`, `app_port: 7860`) is the Space's
+  configuration. Leave it in place.
+- `.dockerignore` keeps tests, raw NCES files and local working folders out of the image.
 
-## Step 1 — Create the GitHub repo and push (you do this; needs your GitHub login)
+## Updating the live app
 
-You already have a GitHub account (`nfapu-dot`) connected to Streamlit Cloud for v1.
-Create a **new** repo for v2 and push this folder to it.
+### 1. Run the tests
 
-**Option A — GitHub website (no extra tools):**
-1. Go to <https://github.com/new>.
-2. Name it e.g. `ipeds-labor-tool`. Set it to **Public**. Do **not** add a README/.gitignore
-   (this folder already has them).
-3. Click **Create repository**. GitHub shows a "push an existing repository" snippet.
-4. Back here, run these two commands (replace the URL if you named it differently):
-
-   ```
-   git remote add origin https://github.com/nfapu-dot/ipeds-labor-tool.git
-   git push -u origin main
-   ```
-
-   The first push uploads ~280 MB of data, so give it a minute. If git asks for a
-   password, use a **GitHub personal access token** (Settings → Developer settings →
-   Tokens), not your account password.
-
-**Option B — `gh` CLI (if you install it):** `brew install gh && gh auth login`, then
-`gh repo create nfapu-dot/ipeds-labor-tool --public --source=. --push`.
-
----
-
-## Step 2 — Create the Streamlit app (you do this; same site as v1)
-
-1. Go to <https://share.streamlit.io> and sign in with the same GitHub account.
-2. Click **Create app** → **Deploy a public app from GitHub**.
-3. Fill in:
-   - **Repository:** `nfapu-dot/ipeds-labor-tool`
-   - **Branch:** `main`
-   - **Main file path:** `src/app_v2.py`   ← this is the important one (not `app.py`)
-4. (Optional) **Advanced settings → Python version:** pick **3.11** or **3.12**.
-   v1 runs fine on the default, so this is just for consistency.
-5. Click **Deploy**. First build takes a few minutes while it installs packages and
-   loads the IPEDS files. You'll get a public URL like
-   `https://ipeds-labor-tool.streamlit.app`.
-
----
-
-## Step 3 — (Recommended) Add the Census API key as a secret
-
-The app already works without this, because the default Census query ships pre-cached
-in the repo. Add the key only so that any *non-default* Census query also works.
-
-1. In the app's menu (⋮) → **Settings → Secrets**.
-2. Paste this one line (use your real key — free, instant signup at
-   <https://api.census.gov/data/key_signup.html>):
-
-   ```
-   CENSUS_API_KEY = "your-key-here"
-   ```
-
-3. Save. The app reads it automatically (Streamlit exposes secrets as environment
-   variables, which is what the code looks for).
-
-**Never** put the key in the repo — only in this Secrets box.
-
----
-
-## Updating the live app later
-
-```
-git add -A
-git commit -m "describe your change"
-git push
+```bash
+python3 scripts/run_tests.py
 ```
 
-Streamlit Cloud notices the push and redeploys within a minute or two. No other steps.
+Do not upload if anything fails.
 
----
+### 2. Push to GitHub
 
-## About the Census key (why the app survives without it)
+```bash
+git push origin main
+```
 
-`src/labor/loaders/census.py` saves every Census API response to
-`data/raw_labor/census/*.json`, and the cache filename ignores the key. The default
-state-level query's response is committed to the repo, so on a fresh server the app
-reads that file and makes **zero** live API calls. The key is only needed if you change
-the default Census query (different year/survey), which forces a fresh API call.
+If git asks for a password, paste a GitHub personal access token (GitHub → Settings →
+Developer settings → Tokens), not the account password. With the GitHub command-line tool
+installed, `gh auth login` once and git stops asking.
 
-## Notes / limits of the free tier
+### 3. Upload to the Space
 
-- ~1 GB of memory. The app fits comfortably (v1 already runs the same large IPEDS files
-  on this tier; v2's labor layer adds only ~100–150 MB on top).
-- The server's disk is temporary — generated Excel workbooks aren't stored server-side.
-  That's fine: the **Download** button streams the workbook straight to your computer.
-- The app may "go to sleep" after a period of no use and take ~30 s to wake on the next
-  visit. That's normal for the free tier.
+Never use `git push` for the Space. Its data files live in Hugging Face's large-file
+storage, and a plain git push is rejected. Use the Hugging Face upload library instead:
+
+```bash
+python3 scripts/deploy_space.py
+```
+
+That script runs the tests, shows which files differ from the Space, and uploads them as
+one commit. The Space rebuilds on its own in two to three minutes.
+
+The first time on a new machine, sign in once (paste a **Write** token from
+<https://huggingface.co/settings/tokens>; answer **n** to "add token as git credential"):
+
+```bash
+python3 -c "from huggingface_hub import login; login()"
+```
+
+### 4. Check the live app
+
+Open <https://nforrey-ipeds-labor-tool.hf.space/>, run California + CIP 51.2308, and
+confirm the Notes tab shows the source vintages you expect. If the page shows a build
+error, open the Space page and read the **Logs** tab.
+
+## What is not uploaded to the Space
+
+| Left out | Why |
+|---|---|
+| `tests/` | Not needed to run the app |
+| `data/raw/c*_a.csv`, `c*_a_rv.csv` | Raw NCES files; the app reads `data/processed/*.parquet` |
+| `data/raw_labor/oews/*.zip` | Original BLS downloads; the app reads the extracted workbooks |
+| `.env` | Holds the Census key. Never uploaded, never committed |
+| `Claude outputs/`, `output/reports/` | Working files and generated workbooks |
+| `*.command`, `.git*`, `.claude/` | Local launcher and tooling |
+
+## About the Census key
+
+The app does not need a key to run. State population figures ship with the project
+(`data/raw_labor/census/acs5_<YEAR>_state.json`). The key in `.env` is only used when you
+fetch a new year (see "Annual data refresh" in `README.md`).
+
+## If a build fails
+
+1. Space page → **Logs** → read the last lines of the build log.
+2. Most failures are a missing package: add it to `requirements.txt`, then repeat steps 1–3.
+3. To return to the previous version, open the Space page → **Files** → **History**, find the
+   last good commit, and use "Revert".

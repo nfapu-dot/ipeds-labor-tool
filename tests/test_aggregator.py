@@ -1,7 +1,7 @@
 """
 tests/test_aggregator.py — unit tests for src/labor/aggregator.py.
 
-Covers Phase 4 acceptance criteria:
+Covers:
   - a CIP with one SOC
   - a CIP with many SOCs
   - a CIP with suppressed cells
@@ -39,8 +39,7 @@ def _data() -> dict:
             projections.latest_projections_path(root / 'data' / 'raw_labor' / 'projections')
         )
         _CACHE['edd'] = edd.load_edd(
-            root / 'data' / 'raw_labor' / 'edd'
-            / 'edd_long_term_occ_projections_2023-2033.xlsx'
+            edd.latest_edd_path(root / 'data' / 'raw_labor' / 'edd')
         )
         _CACHE['cens'] = census.load_census()
     return _CACHE
@@ -55,7 +54,7 @@ def _agg(mode='employment_weighted', states=('US', 'CA')):
 
 
 # ---------------------------------------------------------------------------
-# Phase 4 acceptance — required scenarios
+# Required scenarios
 # ---------------------------------------------------------------------------
 
 def test_cip_with_one_soc() -> None:
@@ -210,7 +209,7 @@ def test_vintage_metadata_complete() -> None:
         assert meta[required], f'empty vintage value for: {required}'
     # Disclosure must mention each vintage anchor.
     disc = meta['disclosure']
-    for token in ('OEWS', 'BLS Projections', 'EDD', 'Census', 'Crosswalk', 'many-to-many'):
+    for token in ('BLS OEWS', 'BLS Projections', 'CA EDD', 'Census', 'crosswalk', 'many-to-many'):
         assert token in disc, f'disclosure missing token: {token!r}'
 
 

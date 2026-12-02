@@ -1,5 +1,5 @@
 """
-tests/test_v1_regression.py — locks v1 CLI output against the Phase 0 baseline.
+tests/test_v1_regression.py — locks the completions engine's output.
 
 Runs `python src/main.py --state CA` to a temp directory and compares every
 sheet in the resulting workbook against tests/fixtures/v1_baseline.xlsx.
@@ -7,15 +7,17 @@ sheet in the resulting workbook against tests/fixtures/v1_baseline.xlsx.
 Run standalone:
     python3 tests/test_v1_regression.py
 
-Or under pytest (if installed):
-    python3 -m pytest tests/test_v1_regression.py -v
-
 Exit code 0 = pass; non-zero = at least one drift detected.
 
-This test is the safety net for any change touching v1's data path (loader,
-joiner, aggregator, reporter, or anything shared via core/). If it fails after
-a refactor, revert and investigate — never update the baseline to match new
-output without explicit user approval.
+This test is the safety net for any change touching the completions data
+path (loader, joiner, aggregator, reporter, or anything shared via core/). If
+it fails after a change, investigate — replace the baseline only when the
+change in output is intended and approved by the tool's owner.
+
+Baseline history:
+- 1 Dec 2026: regenerated on purpose. Completions rebuilt from NCES revised
+  files (2020-2024), award-level labels replaced with the NCES dictionary's,
+  and all-zero rows flagged "No Completions" instead of "New Program".
 """
 from __future__ import annotations
 
@@ -122,7 +124,7 @@ def _compare_workbooks(new: Path, baseline: Path) -> list[str]:
 def test_v1_regression() -> None:
     """
     Re-run the v1 CLI and assert the resulting workbook is identical to the
-    frozen Phase 0 baseline. pytest-compatible signature (no args, asserts).
+    frozen baseline.
     """
     assert BASELINE.exists(), f'baseline missing: {BASELINE}'
 

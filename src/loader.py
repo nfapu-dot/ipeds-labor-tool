@@ -202,15 +202,38 @@ def load_ca(year: int, raw_dir: Path) -> pd.DataFrame:
     return _load_ca_from_csv(year, raw_dir)
 
 
-def _load_ca_from_csv(year: int, raw_dir: Path) -> pd.DataFrame:
+def find_ca_source(year: int, raw_dir: Path) -> tuple:
     """
-    Load Completions A for `year` by parsing the raw IPEDS CSV.
+    Locate the raw Completions A file for `year` and say which release it is.
 
-    CRITICAL: applies MAJORNUM == 1 filter BEFORE returning. Never aggregate
-    completions data that skipped this filter — MAJORNUM == 2 (second majors)
-    double-counts every student with a double major.
+    NCES publishes each year twice: a provisional file (c{year}_a) and, about a
+    year later, a revised final file (c{year}_a_rv) carrying institutions'
+    corrections. The revised file wins whenever it is present.
+
+    Returns (path, release) where release is 'revised' or 'provisional';
+    (None, None) when neither file exists.
     """
-    path = _find_file(raw_dir, f'c{year}_a')
+    revised = _find_file(raw_dir, f'c{year}_a_rv')
+    if revised is not None:
+        return revised, 'revised'
+    provisional = _find_file(raw_dir, f'c{year}_a')
+    if provisional is not None:
+        return provisional, 'provisional'
+    return None, None
+
+
+def _load_ca_from_csv(year: int, raw_dir: Path, majornum: int = 1) -> pd.DataFrame:
+    """
+    Load Completions A for `year` by parsing the raw IPEDS CSV. Reads the
+    revised (_rv) file when one exists, otherwise the provisional file.
+
+    CRITICAL: applies the MAJORNUM filter BEFORE returning (first majors by
+    default). Never aggregate completions data that skipped this filter —
+    adding MAJORNUM == 2 (second majors) to first majors counts every student
+    with a double major twice. `majornum=2` returns the second-major rows on
+    their own, for the optional second-major view.
+    """
+    path, _release = find_ca_source(year, raw_dir)
     if path is None:
         raise FileNotFoundError(f'Missing C_A file for year {year} in {raw_dir}')
     console.log(f'[cyan]C_A {year}[/] ← {path.name}')
@@ -233,7 +256,7 @@ def _load_ca_from_csv(year: int, raw_dir: Path) -> pd.DataFrame:
     # See module docstring + SPEC §Known IPEDS Quirks.
     df['MAJORNUM'] = pd.to_numeric(df['MAJORNUM'], errors='coerce')
     before_majornum = len(df)
-    df = df[df['MAJORNUM'] == 1].copy()
+    df = df[df['MAJORNUM'] == majornum].copy()
     after_majornum = len(df)
     # ------------------------------------
 
@@ -253,8 +276,8 @@ def _load_ca_from_csv(year: int, raw_dir: Path) -> pd.DataFrame:
     n_aggregate = int((~df['IS_CIP_6DIGIT']).sum())
 
     console.log(
-        f'  rows raw: {raw_rows:,}  →  MAJORNUM==1: {after_majornum:,}'
-        f'  ({before_majornum - after_majornum:,} dropped as 2nd major)'
+        f'  rows raw: {raw_rows:,}  →  MAJORNUM=={majornum}: {after_majornum:,}'
+        f'  ({before_majornum - after_majornum:,} other-major rows dropped)'
     )
     console.log(
         f'  CIPCODE breakdown after MAJORNUM filter: '

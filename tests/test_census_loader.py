@@ -51,9 +51,41 @@ def test_bachelors_pct_is_decimal_and_reasonable() -> None:
         )
 
 
-def test_vintage_string_populated() -> None:
+def test_vintage_string_built_from_the_bundled_year() -> None:
+    import re
     df = census.load_census()
-    assert df['vintage'].unique().tolist() == ['Census ACS 5-year 2023']
+    year = census.latest_bundled_year(CACHE_DIR)
+    assert df['vintage'].unique().tolist() == [f'Census ACS 5-year {year - 4}-{year}']
+    assert re.fullmatch(r'Census ACS 5-year \d{4}-\d{4}', df['vintage'].iloc[0])
+    assert int(df['year'].iloc[0]) == year
+
+
+def test_newest_bundled_year_is_used() -> None:
+    import json
+    import tempfile
+    real = json.loads(census.bundled_path(census.latest_bundled_year(CACHE_DIR), 'acs5', CACHE_DIR).read_text())
+    with tempfile.TemporaryDirectory() as tmp:
+        for year in (2031, 2033):
+            (Path(tmp) / f'acs5_{year}_state.json').write_text(json.dumps(real))
+        df = census.load_census(cache_dir=Path(tmp))
+        assert df['vintage'].iloc[0] == 'Census ACS 5-year 2029-2033'
+
+
+def test_missing_variable_raises_a_clear_error() -> None:
+    """Header test: if Census drops or renames a variable, fail loudly."""
+    import json
+    import tempfile
+    real = json.loads(census.bundled_path(census.latest_bundled_year(CACHE_DIR), 'acs5', CACHE_DIR).read_text())
+    drop = real[0].index('B15003_022E')
+    broken = [[v for i, v in enumerate(row) if i != drop] for row in real]
+    with tempfile.TemporaryDirectory() as tmp:
+        (Path(tmp) / 'acs5_2031_state.json').write_text(json.dumps(broken))
+        try:
+            census.load_census(cache_dir=Path(tmp))
+        except ValueError as e:
+            assert 'B15003_022E' in str(e)
+        else:
+            raise AssertionError('a missing variable must raise ValueError')
 
 
 def test_state_filter_works() -> None:
@@ -61,11 +93,10 @@ def test_state_filter_works() -> None:
     assert set(df['state_abbr'].unique()) == {'CA', 'NY', 'TX'}
 
 
-def test_cache_files_written() -> None:
-    """After at least one load, a cache file should exist under data/raw_labor/census/."""
-    census.load_census()
-    cache_files = list(CACHE_DIR.glob('*.json'))
-    assert len(cache_files) > 0, 'expected at least one cached response'
+def test_bundled_file_present_so_no_key_is_needed() -> None:
+    """The newest year ships with the repo, so the tool runs without an API key."""
+    year = census.latest_bundled_year(CACHE_DIR)
+    assert census.bundled_path(year, 'acs5', CACHE_DIR).exists()
 
 
 def _run_all() -> int:
