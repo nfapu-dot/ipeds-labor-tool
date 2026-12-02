@@ -1,0 +1,77 @@
+"""
+tests/test_deploy.py — the deploy script's rules: what goes to the Space, what
+stays home, and what counts as changed. No network.
+"""
+from __future__ import annotations
+
+import sys
+
+from _helpers import PROJECT_ROOT, run_all
+
+sys.path.insert(0, str(PROJECT_ROOT / 'scripts'))
+import deploy_space as ds  # noqa: E402
+
+
+def test_tests_and_secrets_never_go_to_the_space() -> None:
+    tracked = [
+        'src/app_v2.py', 'requirements.txt', 'Dockerfile', 'README.md',
+        'data/processed/c2025_a.parquet', 'data/raw_labor/oews/national_M2025_dl.xlsx',
+        'tests/test_combine.py', 'tests/fixtures/v1_baseline.xlsx', '.env', '.env.example',
+        'Launch IPEDS Tool v2.command', '.gitignore', 'data/raw/c2025_a.csv', 'data/raw/c2024_a_rv.csv',
+        'data/raw_labor/oews/oesm25nat.zip', 'Claude outputs/refresh_log.md', 'CLAUDE.md',
+        'scripts/deploy_space.py', 'data/raw/hd2025.csv',
+    ]
+    assert ds.files_to_deploy(tracked) == [
+        'Dockerfile', 'README.md', 'data/processed/c2025_a.parquet', 'data/raw/hd2025.csv',
+        'data/raw_labor/oews/national_M2025_dl.xlsx', 'requirements.txt', 'src/app_v2.py',
+    ]
+
+
+def test_app_needs_are_in_the_real_file_list() -> None:
+    """Everything the running app reads must survive the exclusion rules."""
+    files = set(ds.files_to_deploy(ds.tracked_files()))
+    for needed in ('src/app_v2.py', 'Dockerfile', 'requirements.txt', 'README.md',
+                   'config/years.yaml', 'data/dictionary/varlist.xlsx',
+                   'data/dictionary/cip_soc_crosswalk.xlsx', 'data/processed/manifest.json'):
+        assert needed in files, f'{needed} would not be uploaded'
+    assert not [f for f in files if f.startswith('tests/')]
+    assert not [f for f in files if f.endswith('.env')]
+
+
+def test_only_changed_files_are_uploaded() -> None:
+    blob = ds.git_blob_sha(b'hello')
+    local = {
+        'same_small.py': (blob, 'sha256-a'),
+        'same_large.parquet': ('blob-b', 'sha256-b'),
+        'changed.py': (ds.git_blob_sha(b'new'), 'sha256-c'),
+        'new.py': ('blob-d', 'sha256-d'),
+    }
+    remote = {
+        'same_small.py': blob,            # small files: the Space reports the git blob id
+        'same_large.parquet': 'sha256-b', # large-file storage: the Space reports sha256
+        'changed.py': ds.git_blob_sha(b'old'),
+        'gone.py': 'blob-x',
+        '.gitattributes': 'blob-y',
+    }
+    upload, delete = ds.plan(local, remote)
+    assert upload == ['changed.py', 'new.py']
+    assert delete == ['gone.py'], 'the Space-only .gitattributes must be left alone'
+
+
+def test_git_blob_id_matches_git() -> None:
+    # `git hash-object` of an empty file.
+    assert ds.git_blob_sha(b'') == 'e69de29bb2d1d6434b8b29ae775ad8c2e48c5391'
+
+
+def test_deploy_runs_the_tests_first() -> None:
+    """The upload code must come after a test run that can stop it."""
+    source = (PROJECT_ROOT / 'scripts' / 'deploy_space.py').read_text()
+    tests_at = source.index("'run_tests.py'")
+    upload_at = source.index('api.create_commit(')
+    assert tests_at < upload_at
+    assert "Tests failed. Nothing was uploaded." in source
+    assert '--skip-tests' not in source and 'force' not in source.lower()
+
+
+if __name__ == '__main__':
+    sys.exit(run_all(globals()))

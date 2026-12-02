@@ -271,6 +271,18 @@ def test_disclosure_vintages_match_the_loaded_data() -> None:
         assert span.replace('-', '–') in caveat, f'caveat does not name {span}'
 
 
+def test_footer_claims_latest_only_when_the_freshness_check_says_so() -> None:
+    import json
+    fresh_path = PROJECT_ROOT / 'data' / 'raw_labor' / 'freshness.json'
+    fresh = json.loads(fresh_path.read_text()) if fresh_path.exists() else {}
+    disc = _sheet(MAIN_ARGS, 'Disclosure', header=None).astype(str)
+    footer = disc[disc[0].str.startswith('Source vintages:')][0].iloc[0]
+    claims = 'latest release available when last checked' in footer
+    assert claims == bool(fresh.get('all_current')), (claims, fresh.get('all_current'))
+    table = dict(zip(disc[0], disc[1]))
+    assert table['Releases last compared with publishers'] == (fresh.get('checked') or 'Not recorded')
+
+
 # ---------------------------------------------------------------------------
 # Unmatched programs
 # ---------------------------------------------------------------------------

@@ -1,0 +1,68 @@
+{
+  "checked": "2026-12-01",
+  "all_current": true,
+  "newer_available": [],
+  "not_checked": [],
+  "sources": [
+    {
+      "key": "nces_new_year",
+      "source": "NCES Completions (newest year)",
+      "bundled": "2025",
+      "latest": "2025",
+      "current": true,
+      "method": "automatic",
+      "url": "https://nces.ed.gov/ipeds/datacenter/DataFiles.aspx",
+      "note": ""
+    },
+    {
+      "key": "nces_revised_2025",
+      "source": "NCES Completions 2025 (revised file)",
+      "bundled": "provisional",
+      "latest": "provisional",
+      "current": true,
+      "method": "automatic",
+      "url": "https://nces.ed.gov/ipeds/datacenter/DataFiles.aspx",
+      "note": ""
+    },
+    {
+      "key": "oews",
+      "source": "BLS OEWS (May release)",
+      "bundled": "2025",
+      "latest": "2025",
+      "current": true,
+      "method": "checked by hand",
+      "url": "https://www.bls.gov/oes/tables.htm",
+      "note": "HTTP 403"
+    },
+    {
+      "key": "projections",
+      "source": "BLS Employment Projections",
+      "bundled": "2025-2035",
+      "latest": "2025-2035",
+      "current": true,
+      "method": "checked by hand",
+      "url": "https://www.bls.gov/emp/tables/occupational-projections-and-characteristics.htm",
+      "note": "HTTP 403"
+    },
+    {
+      "key": "edd",
+      "source": "CA EDD statewide projections",
+      "bundled": "2024-2034",
+      "latest": "2024-2034",
+      "current": true,
+      "method": "automatic",
+      "url": "https://labormarketinfo.edd.ca.gov/data/employment-projections.html",
+      "note": ""
+    },
+    {
+      "key": "census",
+      "source": "Census ACS 5-year",
+      "bundled": "2024",
+      "latest": "2024",
+      "current": true,
+      "method": "automatic",
+      "url": "https://api.census.gov/data/2024/acs/acs5.json",
+      "note": ""
+    }
+  ]
+}

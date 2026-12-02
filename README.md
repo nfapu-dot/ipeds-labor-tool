@@ -122,13 +122,53 @@ back to national openings or is flagged unavailable.
 
 ## Annual data refresh
 
-Labor data is downloaded manually (no scraping, no paid sources). Once a year:
+Every source is a free public download. No scraping, no paid data.
+
+**1. See what is out of date**
+
 ```bash
-python3 scripts/refresh_labor.py            # prints a checklist of sources, URLs, status
-python3 scripts/refresh_labor.py --mark-fetched oews   # after downloading each source
+python3 scripts/check_freshness.py
 ```
-Current vintages and source URLs are in [docs/DATA_SOURCES.md](docs/DATA_SOURCES.md) and
-[docs/LABOR_SOURCES_INSPECTION.md](docs/LABOR_SOURCES_INSPECTION.md).
+
+It compares each bundled release with the publisher's page and prints a table. The two BLS
+rows read "check by hand" unless `BLS_CONTACT_EMAIL=` is set in `.env` (bls.gov refuses
+scripts that do not name a contact). Open the two BLS links it prints; if the bundled
+release is still the newest, record that:
+
+```bash
+python3 scripts/check_freshness.py --confirm oews projections
+```
+
+**2. Replace only what is stale.** Save the new file under the name shown. The tool reads
+the newest file in each folder and takes the release year from the file itself, so no code
+or label needs editing.
+
+| Source | Download from | Save as |
+|---|---|---|
+| NCES Completions (new year, or a revised `_rv` file) | [NCES IPEDS data files](https://nces.ed.gov/ipeds/datacenter/DataFiles.aspx) → Completions → `C<YEAR>_A` | `data/raw/c<YEAR>_a.csv` and, when the zip has one, `data/raw/c<YEAR>_a_rv.csv`. Also `hd<YEAR>.csv` for a new year. Then run `python3 scripts/build_processed_parquet.py` and set `years` and `provisional_years` in `config/years.yaml` to match what it prints |
+| NCES Completions dictionary | same page → Dictionary | `data/dictionary/varlist.xlsx` |
+| BLS OEWS wages | [OEWS tables](https://www.bls.gov/oes/tables.htm) → National, State (and Metropolitan) XLSX | `data/raw_labor/oews/national_M<YEAR>_dl.xlsx`, `state_M<YEAR>_dl.xlsx`. For metro: `python3 scripts/build_metro_wages.py <path to MSA_M<YEAR>_dl.xlsx>` |
+| BLS Employment Projections | [Table 1.2](https://www.bls.gov/emp/tables/occupational-projections-and-characteristics.htm) → XLSX | `data/raw_labor/projections/occupation_<BASE>-<TARGET>.xlsx` |
+| CA EDD statewide projections | [EDD employment projections](https://labormarketinfo.edd.ca.gov/data/employment-projections.html) → California → Occupational | `data/raw_labor/edd/edd_long_term_occ_projections_<BASE>-<TARGET>.xlsx` |
+| CA EDD regional projections | same page → Los Angeles, Orange, Riverside, San Diego counties → Occupational | `data/raw_labor/edd/regional/<la|oran|rive|sand>_occ_projections_<BASE>-<TARGET>.xlsx` |
+| Census ACS 5-year | run `python3 scripts/fetch_census.py <YEAR>` (needs the key in `.env`) | written for you: `data/raw_labor/census/acs5_<YEAR>_state.json` |
+
+Move the file you replaced out of the project (for example into `Claude outputs/_superseded_data/`).
+If a publisher changes a workbook's layout, the loader stops with a message naming the
+missing column instead of loading wrong numbers.
+
+**3. Check, test, publish**
+
+```bash
+python3 scripts/check_freshness.py      # should now say every source is the latest release
+python3 scripts/run_tests.py            # about 3 minutes
+git add -A && git commit -m "Refresh <source> to <release>"
+git push origin main
+python3 scripts/deploy_space.py         # runs the tests again, then updates the live app
+```
+
+The report footer says "latest release available when last checked on <date>" only when
+`check_freshness.py` found every source current; the date is the day it ran.
 
 ---
 
@@ -156,7 +196,7 @@ Claude Code IPEDS Lookup Tool v2/
 │   ├── dictionary/                varlist + CIP-SOC crosswalk (.xlsx)
 │   └── raw_labor/                 OEWS · BLS Projections · CA EDD · Census cache
 ├── docs/                          Methodology + inspection findings (see below)
-├── scripts/refresh_labor.py       Annual labor-data refresh checklist
+├── scripts/check_freshness.py     Compares bundled data releases with the publishers
 ├── src/
 │   ├── loader.py joiner.py aggregator.py reporter.py resolver.py   Shared completions engine
 │   ├── core/crosswalk.py          CIP-SOC loader (shared)
