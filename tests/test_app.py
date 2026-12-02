@@ -267,6 +267,20 @@ def test_workbook_folder_falls_back_when_the_disk_is_read_only() -> None:
     assert "os.environ.get('IPEDS_REPORTS_DIR')" in source
 
 
+def test_each_workbook_is_written_in_its_own_folder() -> None:
+    """Two reports built in the same second must not share a file (names are stamped to the second)."""
+    source = (SRC / 'app_v2.py').read_text()
+    body = source[source.index('def cached_workbook('):source.index('# Institution selection')]
+    assert "tempfile.mkdtemp(prefix='workbook_'" in body and 'shutil.rmtree(work_dir' in body
+    # Nothing is left behind after a report is built.
+    at = _pt()
+    assert at.tabs
+    import importlib
+    app = importlib.import_module('app_v2')
+    leftovers = [p for p in app.writable_reports_dir().glob('workbook_*')]
+    assert not leftovers, leftovers
+
+
 def test_program_with_no_occupation_link_says_so() -> None:
     at = _fresh(mode='state', st='CA', cip='01.0508')
     assert not at.exception

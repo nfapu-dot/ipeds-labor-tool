@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sys
 import tempfile
 from pathlib import Path
@@ -240,12 +241,15 @@ def cached_brief(selection_key: str, scope: str) -> bytes:
 def cached_workbook(selection_key: str) -> Tuple[str, bytes]:
     """The Excel workbook for one set of filters: (file name, bytes)."""
     dataset = cached_dataset(selection_key)
-    out_path = reports_writer.write_combined_workbook(dataset, writable_reports_dir())
-    data = out_path.read_bytes()
+    # Each workbook gets a folder of its own. File names carry a time stamp to
+    # the second, so two people building the same report at the same moment
+    # would otherwise write, read and remove the same file.
+    work_dir = Path(tempfile.mkdtemp(prefix='workbook_', dir=writable_reports_dir()))
     try:
-        out_path.unlink()   # served from memory; nothing needs to stay on disk
-    except OSError:
-        pass
+        out_path = reports_writer.write_combined_workbook(dataset, work_dir)
+        data = out_path.read_bytes()
+    finally:
+        shutil.rmtree(work_dir, ignore_errors=True)   # served from memory; nothing stays on disk
     return out_path.name, data
 
 
