@@ -51,7 +51,7 @@ Output goes to `output/reports/`.
 
 1. **Generate report** — the button is at the top. Change filters, then press it.
 2. **Institutions** — by state, a peer set (`config/peer_presets.yaml`), all U.S.
-   institutions, hand-picked (type a name to find any school), or a saved list. A **Sector**
+   institutions, or hand-picked (type a name to find any school). A **Sector**
    filter (public, private nonprofit, private for-profit) narrows state and national
    selections. To reuse a group such as a university system, add it as a peer set.
 3. **Programs** — CIP codes, searchable by title. **Award level quick picks** for bachelor's,

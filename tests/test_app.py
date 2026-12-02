@@ -158,11 +158,10 @@ def test_other_selection_modes_run() -> None:
     assert at.tabs and any('California, Nevada' in c for c in _captions(at))
 
 
-def test_five_ways_to_choose_institutions() -> None:
+def test_four_ways_to_choose_institutions() -> None:
     at = _fresh()
     radio = [r for r in at.sidebar.radio if r.label == 'Which institutions'][0]
-    assert list(radio.options) == ['By state', 'Peer set', 'All U.S. institutions',
-                                   'Pick institutions', 'Saved list (institutions.csv)']
+    assert list(radio.options) == ['By state', 'Peer set', 'All U.S. institutions', 'Pick institutions']
     assert not [t for t in at.sidebar.text_input if 'name' in t.label.lower()]
 
 
@@ -177,12 +176,14 @@ def test_pick_institutions_finds_any_school_by_name() -> None:
     assert any(m.label == 'Median wage, California' for m in at.metric)
 
 
-def test_old_name_search_link_opens_safely() -> None:
-    at = _fresh(mode='name', q='Azusa Pacific', cip='51.2308')
-    assert not at.tabs, 'a retired link must not run a report on its own'
-    assert any('no longer offers' in i.value and 'Pick institutions' in i.value for i in at.info)
-    radio = [r for r in at.sidebar.radio if r.label == 'Which institutions'][0]
-    assert radio.value == 'By state'
+def test_links_to_retired_options_open_safely() -> None:
+    for params in (dict(mode='name', q='Azusa Pacific', cip='51.2308'), dict(mode='config', cip='51.2308')):
+        at = _fresh(**params)
+        assert not at.tabs, 'a retired link must not run a report on its own'
+        assert any('no longer offers' in i.value and 'Peer set' in i.value and 'Pick institutions' in i.value
+                   for i in at.info), params
+        radio = [r for r in at.sidebar.radio if r.label == 'Which institutions'][0]
+        assert radio.value == 'By state'
 
 
 def test_peer_set_mode() -> None:

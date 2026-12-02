@@ -76,7 +76,6 @@ MODES: Dict[str, str] = {
     'peers': 'Peer set',
     'national': 'All U.S. institutions',
     'unitids': 'Pick institutions',
-    'config': 'Saved list (institutions.csv)',
 }
 MODE_LABEL_TO_KEY = {v: k for k, v in MODES.items()}
 
@@ -278,16 +277,6 @@ def resolve_unitids(
         return sorted(int(u) for u in df['UNITID'].dropna()), '_'.join(sorted(states))
     if mode == 'unitids':
         return sorted(set(int(u) for u in selections.get('unitids') or [])), 'custom'
-    if mode == 'config':
-        csv_path = PROJECT_ROOT / 'config' / 'institutions.csv'
-        if not csv_path.exists():
-            return [], 'custom'
-        cfg = pd.read_csv(csv_path)
-        if 'UNITID' not in cfg.columns:
-            return [], 'custom'
-        ids = [int(u) for u in cfg['UNITID'].dropna()]
-        in_meta = set(metadata['UNITID'].dropna().astype(int))
-        return sorted(set(ids) & in_meta), 'custom'
     return [], 'custom'
 
 
@@ -315,7 +304,7 @@ def init_state_from_link(maps: dict, cip_cfg: dict) -> None:
         ss['_link_note'] = (
             'This link chose institutions in a way the tool no longer offers. '
             'Choose institutions in the sidebar, then press **Generate report**. '
-            'To pick schools by name, use **Pick institutions**.'
+            'For a fixed group of schools, use **Peer set** or **Pick institutions**.'
         )
     ss['w_mode'] = MODES[mode]
     states = [s.upper() for s in params.get('states', [])]
@@ -1113,10 +1102,8 @@ def scope_text(selections: dict, maps: dict) -> str:
         where = preset['name'] if full else f"{len(selections.get('unitids') or [])} institutions from a peer set"
     elif mode == 'national':
         where = 'All U.S. institutions'
-    elif mode == 'unitids':
-        where = 'Picked institutions'
     else:
-        where = 'Saved institution list'
+        where = 'Picked institutions'
     cips = selections.get('cip_codes') or []
     if not cips:
         programs = 'all programs'
