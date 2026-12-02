@@ -1,0 +1,170 @@
+"""
+tests/test_app.py — the web app, driven headlessly with Streamlit's test client.
+
+One app session is started from a share link (California, Physical Therapy)
+and reused by most checks.
+"""
+from __future__ import annotations
+
+import sys
+
+from streamlit.testing.v1 import AppTest
+
+from _helpers import PROJECT_ROOT, SRC, run_all
+
+APP = str(SRC / 'app_v2.py')
+_CACHE: dict = {}
+
+
+def _fresh(**params) -> AppTest:
+    at = AppTest.from_file(APP, default_timeout=900)
+    for k, v in params.items():
+        at.query_params[k] = v
+    at.run()
+    assert not at.exception, [str(e.value)[:400] for e in at.exception]
+    return at
+
+
+def _pt() -> AppTest:
+    """A session opened from a link: California, CIP 51.2308."""
+    if 'pt' not in _CACHE:
+        _CACHE['pt'] = _fresh(mode='state', st='CA', cip='51.2308')
+    return _CACHE['pt']
+
+
+def _captions(at) -> list:
+    return [c.value for c in at.caption]
+
+
+def test_opens_with_instructions_and_no_report() -> None:
+    at = _fresh()
+    assert not at.tabs, 'no report before Generate is pressed'
+    assert any('Generate report' in i.value for i in at.info)
+
+
+def test_generate_button_is_first_in_the_sidebar() -> None:
+    at = _pt()
+    first = at.sidebar[0]
+    assert type(first).__name__ == 'Button' and first.label == 'Generate report'
+
+
+def test_five_tabs_in_order() -> None:
+    assert [t.label for t in _pt().tabs] == ['Summary', 'Institutions', 'Market', 'Labor', 'Notes']
+
+
+def test_header_leads_with_programs_found() -> None:
+    at = _pt()
+    heads = [m.value for m in at.markdown if '<h2' in m.value]
+    assert len(heads) == 1 and 'programs found' in heads[0] and 'institutions' in heads[0], heads
+    # It comes before the tabs' content: second markdown block on the page.
+    assert at.markdown[1].value == heads[0]
+
+
+def test_summary_tiles() -> None:
+    at = _pt()
+    tiles = {m.label: (m.value, m.delta) for m in at.metric}
+    labels = list(tiles)
+    assert labels[0].endswith('completions, selected') and labels[1].endswith('completions, national')
+    assert labels[2:] == ['Selected share of national', 'Median wage, California',
+                          'Projected job growth, California', 'Job openings a year, California'], labels
+    assert 'since' in tiles[labels[0]][1] and 'since' in tiles[labels[1]][1]
+    assert tiles['Median wage, California'][0].startswith('$')
+    assert tiles['Projected job growth, California'][0].endswith('%')
+
+
+def test_trend_chart_is_on_the_summary_tab() -> None:
+    at = _pt()
+    charts = at.get('arrow_vega_lite_chart')
+    assert len(charts) >= 1, 'completions trend chart missing'
+    assert any('Completions trend' in m.value for m in at.markdown)
+
+
+def test_every_table_has_a_source_line() -> None:
+    at = _pt()
+    sources = [c for c in _captions(at) if c.startswith('Source:')]
+    # Summary 2, Institutions 2, Market 1, Labor 4 (+1 inside the long-table expander).
+    assert len(sources) >= 9, len(sources)
+    assert any('BLS OEWS May' in c for c in sources) and any('IPEDS Completions' in c for c in sources)
+
+
+def test_first_columns_are_frozen_on_every_table() -> None:
+    at = _pt()
+    assert len(at.dataframe) >= 10
+    for df in at.dataframe:
+        assert '"pinned": true' in df.proto.columns.replace('":true', '": true'), df.proto.columns[:200]
+
+
+def test_caveats_are_collapsed_under_how_to_read_this() -> None:
+    at = _pt()
+    how = [e for e in at.expander if e.label == 'How to read this']
+    assert len(how) >= 4, [e.label for e in at.expander]
+    assert not any(e.proto.expanded for e in how)
+    # No always-open warning boxes carrying the caveats.
+    assert not [w for w in at.warning if 'Saturation' in w.value or 'directional' in w.value]
+
+
+def test_empty_rows_are_hidden_until_asked_for() -> None:
+    at = _fresh(mode='state', st='CA', cip='51.2308')
+    before = [c for c in _captions(at) if 'empty rows hidden' in c]
+    assert before, 'expected a note that empty rows are hidden'
+    toggle = [t for t in at.toggle if t.label == 'Show empty rows'][0]
+    toggle.set_value(True)
+    at.run()
+    assert not [c for c in _captions(at) if 'empty rows hidden' in c]
+
+
+def test_quick_picks_set_award_levels() -> None:
+    at = _fresh(mode='state', st='CA', cip='51.2308')
+    picks = at.sidebar.button_group[0]
+    assert list(picks.options) == ["Bachelor's", "Master's", 'Doctoral'] or \
+        [getattr(o, 'content', o) for o in picks.options] == ["Bachelor's", "Master's", 'Doctoral']
+    picks.set_value(['Doctoral'])
+    at.run()
+    assert any('filters have changed' in i.value for i in at.info), 'changing a filter must not silently rerun'
+    at.sidebar.button[0].click()
+    at.run()
+    assert not at.exception
+    assert at.query_params['aw'] == ['17,18,19']
+    scope = [c for c in _captions(at) if 'California ·' in c][0]
+    assert "Doctor's degree - professional practice" in scope
+    nat = [m for m in at.metric if m.label.endswith('completions, national')][0]
+    assert nat.value == '13,509', nat.value   # 873 + 12,223 + 413 in 2025
+
+
+def test_share_link_carries_the_filters() -> None:
+    at = _pt()
+    assert at.query_params['cip'] == ['51.2308'] and at.query_params['st'] == ['CA']
+    # Opening the link with more filters reproduces them, including the occupation choice.
+    at2 = _fresh(mode='state', st='CA', cip='51.2308', aw='18', soc='29-1123')
+    assert at2.tabs, 'a link with filters must run its report'
+    assert at2.query_params['soc'] == ['29-1123'] and at2.query_params['aw'] == ['18']
+    openings = [m for m in at2.metric if m.label.startswith('Job openings')][0]
+    both = [m for m in at.metric if m.label.startswith('Job openings')][0]
+    assert int(openings.value.replace(',', '')) < int(both.value.replace(',', ''))
+    assert any('copy the page address' in c for c in _captions(at2))
+
+
+def test_labor_data_is_loaded_at_startup() -> None:
+    source = (SRC / 'app_v2.py').read_text()
+    main = source[source.index('def main()'):]
+    assert main.index('cached_load_labor_sources()') < main.index('render_sidebar('), \
+        'labor data must be read before the first report is asked for'
+
+
+def test_other_selection_modes_run() -> None:
+    at = _fresh(mode='national', cip='51.2308', aw='18')
+    assert at.tabs and [m.label for m in at.metric][3].endswith('U.S.')
+    at = _fresh(mode='name', q='Azusa Pacific', cip='51.2308')
+    assert at.tabs
+    at = _fresh(mode='state', st='CA,NV', cip='51.2308')
+    assert at.tabs and any('California, Nevada' in c for c in _captions(at))
+
+
+def test_program_with_no_occupation_link_says_so() -> None:
+    at = _fresh(mode='state', st='CA', cip='01.0508')
+    assert not at.exception
+    assert any('links these programs to no occupation' in w.value for w in at.warning)
+
+
+if __name__ == '__main__':
+    sys.exit(run_all(globals()))

@@ -5,27 +5,34 @@ Run with:
     python3 -m streamlit run src/app_v2.py --server.port 8502
 or double-click `Launch IPEDS Tool v2.command` at the project root.
 
+Layout: filters in the sidebar (Generate button first), results in five tabs —
+Summary, Institutions, Market, Labor, Notes. The filters are also written to
+the page address, so a copied link reopens the same report.
+
 Every source year shown on screen comes from the vintage list
 (labor.vintages), which is filled from the data files that were loaded.
 """
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
+import altair as alt
 import pandas as pd
 import streamlit as st
 
 # Bump pandas Styler cell cap.
 pd.set_option('styler.render.max_elements', 5_000_000)
 
-# Above this row count, skip per-cell Styler coloring.
+# Above this row count, skip per-cell Styler formatting (too slow to render).
 STYLER_ROW_THRESHOLD = 2000
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT / 'src'))
 
+from core import crosswalk as core_crosswalk  # noqa: E402
 from joiner import (  # noqa: E402  type: ignore[import-not-found]
     build_cip_title_lookup,
     build_institution_metadata,
@@ -38,35 +45,12 @@ from reporter import (  # noqa: E402  type: ignore[import-not-found]
     AWLEVEL_LABELS, CAGR_FLAG_DEFINITIONS, CARNEGIE_LABELS, CONTROL_LABELS, ICLEVEL_LABELS,
 )
 from reports import combine as reports_combine  # noqa: E402
+from reports import summary as reports_summary  # noqa: E402
 from reports import writer as reports_writer  # noqa: E402
-from reports.labels import rename_for_display  # noqa: E402
 
 # APU brand colors
 APU_BRICK_RED = '#A8353A'
-
-# Labor aggregation mode — internal key → (display label, help text)
-LABOR_MODE_OPTIONS: Dict[str, Tuple[str, str]] = {
-    labor_aggregator.MODE_WEIGHTED: (
-        'Employment-weighted (recommended)',
-        'For each CIP, combines its linked SOC occupations using national '
-        'employment counts as weights. High-employment occupations matter '
-        'more in the average — best reflects where graduates actually land.',
-    ),
-    labor_aggregator.MODE_MEDIAN: (
-        'Median of medians (unweighted)',
-        'For each CIP, takes the median across linked SOC occupations for '
-        'each metric. Treats every linked SOC as equally relevant. Useful '
-        'when employment data is missing or you specifically want to avoid '
-        'employment-based weighting.',
-    ),
-    labor_aggregator.MODE_FLAT: (
-        'Flat — one row per CIP × SOC',
-        'No aggregation. Returns every (CIP, SOC, state) combination as a '
-        'separate row. Use for source-data auditing or when you need to see '
-        'individual SOC details rather than CIP-level summaries.',
-    ),
-}
-LABOR_MODE_LABEL_TO_KEY = {v[0]: k for k, v in LABOR_MODE_OPTIONS.items()}
+APU_GRAY = '#77787B'
 
 # CAGR cell colors (match the Excel workbook)
 CAGR_POS_FILL = '#C6EFCE'
@@ -79,12 +63,45 @@ DATA_RAW = PROJECT_ROOT / 'data' / 'raw'
 DATA_DICT = PROJECT_ROOT / 'data' / 'dictionary'
 REPORTS_DIR = PROJECT_ROOT / 'output' / 'reports'
 
+TAB_NAMES = ['Summary', 'Institutions', 'Market', 'Labor', 'Notes']
+
+# How institutions are chosen: internal key → label shown.
+MODES: Dict[str, str] = {
+    'state': 'By state',
+    'national': 'All U.S. institutions',
+    'name': 'By institution name',
+    'unitids': 'Pick institutions',
+    'config': 'Saved list (institutions.csv)',
+}
+MODE_LABEL_TO_KEY = {v: k for k, v in MODES.items()}
+
+# Award-level quick picks → award-level codes.
+QUICK_PICKS: Dict[str, List[int]] = {
+    "Bachelor's": [5],
+    "Master's": [7],
+    'Doctoral': [17, 18, 19],
+}
+
+# How wages and growth are combined across a program's occupations.
+WAGE_METHODS: Dict[str, Tuple[str, str]] = {
+    labor_aggregator.MODE_WEIGHTED: (
+        'Weighted by employment (recommended)',
+        'Larger occupations count for more, so the figure reflects where most '
+        'graduates work.',
+    ),
+    labor_aggregator.MODE_MEDIAN: (
+        'Middle value (median)',
+        'Takes the middle occupation and treats every linked occupation the same.',
+    ),
+}
+WAGE_LABEL_TO_KEY = {v[0]: k for k, v in WAGE_METHODS.items()}
+
 
 # ---------------------------------------------------------------------------
-# Cached data loaders
+# Cached data — everything slow is read once, when the app starts
 # ---------------------------------------------------------------------------
 
-@st.cache_data(show_spinner=False)
+@st.cache_resource(show_spinner=False)
 def cached_load_v1_data() -> dict:
     years_cfg = load_years_config(YEARS_YAML)
     cip_cfg = load_cip_filter_config(CIP_FILTER_YAML)
@@ -99,60 +116,332 @@ def cached_load_v1_data() -> dict:
     }
 
 
-@st.cache_data(show_spinner='Loading labor data (cached after first use)…')
-def cached_load_labor_layer(primary_state: str, aggregation_mode: str) -> dict:
-    """
-    Cache the expensive labor load + aggregation by (primary_state, mode).
+@st.cache_resource(show_spinner=False)
+def cached_load_labor_sources() -> dict:
+    """Wage, projection and population files — read once at startup."""
+    return reports_combine.load_labor_sources(PROJECT_ROOT)
 
-    This is the performance fix: the four labor sources (OEWS state file is
-    ~8 MB) are read and aggregated ONCE per (state, mode) combination per
-    session, not on every "Generate" click. Cache key must match the labor
-    states that build_combined_dataset derives internally:
-      primary_state == 'US'  → states = ['US']
-      otherwise              → states = ['US', primary_state]
-    """
-    states = ['US'] if primary_state == 'US' else ['US', primary_state]
-    return reports_combine.build_labor_layer(
+
+@st.cache_resource(show_spinner=False)
+def cached_option_maps() -> dict:
+    """Label ↔ code maps for the sidebar pickers."""
+    data = cached_load_v1_data()
+    cip_titles = data['cip_titles']
+    metadata = data['metadata']
+    cip_map = {}
+    if not cip_titles.empty:
+        for code, title in zip(cip_titles['CIPCODE'], cip_titles['CIPTitle']):
+            if isinstance(code, str):
+                cip_map[f'{code} — {title}' if title else code] = code
+    inst = metadata.dropna(subset=['UNITID']).sort_values('INSTNM')
+    inst_map = {
+        f'{name} ({city}, {state}) — {int(unitid)}': int(unitid)
+        for name, city, state, unitid in zip(inst['INSTNM'], inst['CITY'], inst['STABBR'], inst['UNITID'])
+    }
+    aw_map = {label: code for code, label in AWLEVEL_LABELS.items()}
+    pairs = data['crosswalk']
+    pairs = pairs[
+        (pairs['CIPCODE'] != core_crosswalk.SENTINEL_CIP)
+        & (pairs['SOCCode'] != core_crosswalk.SENTINEL_SOC)
+    ]
+    return {
+        'cip': dict(sorted(cip_map.items(), key=lambda kv: kv[1])),
+        'cip_by_code': {v: k for k, v in cip_map.items()},
+        'inst': inst_map,
+        'inst_by_id': {v: k for k, v in inst_map.items()},
+        'aw': aw_map,
+        'aw_by_code': {v: k for k, v in aw_map.items()},
+        'states': sorted(metadata['STABBR'].dropna().unique().tolist()),
+        'crosswalk_pairs': pairs,
+    }
+
+
+def _soc_options(cip_codes: List[str]) -> Dict[str, str]:
+    """Label → SOC code for the occupations linked to the chosen programs."""
+    if not cip_codes:
+        return {}
+    linked = labor_occupations.linked_occupations(
+        cached_option_maps()['crosswalk_pairs'], cip_codes,
+        cached_load_labor_sources()['projections'],
+    ).drop_duplicates('SOCCode')
+    return {f'{code} — {title}': code for code, title in zip(linked['SOCCode'], linked['SOCTitle'])}
+
+
+def _selection_key(selections: dict) -> str:
+    return json.dumps(selections, sort_keys=True)
+
+
+@st.cache_resource(show_spinner=False, max_entries=8)
+def cached_dataset(selection_key: str) -> Optional[dict]:
+    """Build the report for one set of filters. None when no institution matches."""
+    selections = json.loads(selection_key)
+    v1_data = cached_load_v1_data()
+    unitids, label = resolve_unitids(selections, v1_data['metadata'], v1_data['ca'])
+    if not unitids:
+        return None
+    states = selections.get('states') or []
+    dataset = reports_combine.build_combined_dataset(
+        unitids=unitids,
+        cip_codes=selections.get('cip_codes') or None,
+        award_levels=selections.get('award_levels') or None,
+        states=states if (selections['mode'] == 'state' and states) else None,
+        include_residual=bool(selections.get('include_residual')),
+        aggregation_mode=selections.get('aggregation_mode', labor_aggregator.MODE_WEIGHTED),
         project_root=PROJECT_ROOT,
-        states=states,
-        aggregation_mode=aggregation_mode,
+        label=label,
+        quiet=True,
+        v1_data=v1_data,
+        labor_sources=cached_load_labor_sources(),
+        soc_include=selections.get('soc_include'),
     )
+    dataset['n_selected'] = len(unitids)
+    return dataset
+
+
+@st.cache_resource(show_spinner=False, max_entries=4)
+def cached_workbook(selection_key: str) -> Tuple[str, bytes]:
+    """The Excel workbook for one set of filters: (file name, bytes)."""
+    dataset = cached_dataset(selection_key)
+    out_path = reports_writer.write_combined_workbook(dataset, REPORTS_DIR)
+    data = out_path.read_bytes()
+    try:
+        out_path.unlink()   # served from memory; nothing needs to stay on disk
+    except OSError:
+        pass
+    return out_path.name, data
 
 
 # ---------------------------------------------------------------------------
-# Formatting helpers
+# Institution selection
 # ---------------------------------------------------------------------------
 
-def _cip_label(code: str, cip_titles: pd.DataFrame) -> str:
-    if cip_titles.empty:
-        return code
-    hit = cip_titles[cip_titles['CIPCODE'] == code]
-    if hit.empty:
-        return code
-    title = hit.iloc[0].get('CIPTitle')
-    return f'{code} — {title}' if title else code
+def resolve_unitids(
+    selections: dict,
+    metadata: pd.DataFrame,
+    ca_dict: Optional[Dict[int, pd.DataFrame]] = None,
+) -> Tuple[List[int], str]:
+    """Turn the institution filters into a UNITID list and a file-name label."""
+    mode = selections.get('mode', 'state')
+    if mode == 'national':
+        # Every institution with at least one completion in the chosen
+        # programs (or every institution if no program is chosen).
+        if ca_dict is None:
+            return [], 'national'
+        cip_set = {str(c).strip() for c in (selections.get('cip_codes') or [])} or None
+        aw_set = {int(a) for a in (selections.get('award_levels') or [])} or None
+        uids: set = set()
+        for df in ca_dict.values():
+            sub = df
+            if 'IS_CIP_6DIGIT' in sub.columns:
+                sub = sub[sub['IS_CIP_6DIGIT'] == True]  # noqa: E712
+            if cip_set:
+                sub = sub[sub['CIPCODE'].isin(cip_set)]
+            if aw_set:
+                sub = sub[sub['AWLEVEL'].isin(aw_set)]
+            uids.update(int(u) for u in sub['UNITID'].dropna())
+        return sorted(uids), 'national'
+    if mode == 'state':
+        states = selections.get('states') or []
+        if not states:
+            return [], 'custom'
+        df = metadata[metadata['STABBR'].isin(states)]
+        return sorted(int(u) for u in df['UNITID'].dropna()), '_'.join(sorted(states))
+    if mode == 'name':
+        q = (selections.get('name_query') or '').strip().lower()
+        if not q:
+            return [], 'search'
+        mask = metadata['INSTNM'].astype(str).str.lower().str.contains(q, na=False, regex=False)
+        return sorted(int(u) for u in metadata[mask]['UNITID'].dropna()), 'search'
+    if mode == 'unitids':
+        return sorted(set(int(u) for u in selections.get('unitids') or [])), 'custom'
+    if mode == 'config':
+        csv_path = PROJECT_ROOT / 'config' / 'institutions.csv'
+        if not csv_path.exists():
+            return [], 'custom'
+        cfg = pd.read_csv(csv_path)
+        if 'UNITID' not in cfg.columns:
+            return [], 'custom'
+        ids = [int(u) for u in cfg['UNITID'].dropna()]
+        in_meta = set(metadata['UNITID'].dropna().astype(int))
+        return sorted(set(ids) & in_meta), 'custom'
+    return [], 'custom'
 
 
-def _awlevel_label(code: int) -> str:
-    label = AWLEVEL_LABELS.get(code)
-    return f'{code} — {label}' if label else str(code)
+# ---------------------------------------------------------------------------
+# Filters ⇄ page address
+# ---------------------------------------------------------------------------
+
+def init_state_from_link(maps: dict, cip_cfg: dict) -> None:
+    """
+    First run of a session: fill the sidebar from the page address (a shared
+    link) or from the defaults. A link with filters also runs the report.
+    """
+    if st.session_state.get('_initialized'):
+        return
+    st.session_state['_initialized'] = True
+    params = reports_summary.decode_params({k: st.query_params[k] for k in st.query_params})
+    ss = st.session_state
+
+    mode = params.get('mode', 'state')
+    ss['w_mode'] = MODES.get(mode, MODES['state'])
+    states = [s.upper() for s in params.get('states', [])]
+    ss['w_states'] = [s for s in states if s in maps['states']] or (
+        ['CA'] if ('CA' in maps['states'] and 'states' not in params) else [])
+    ss['w_name'] = params.get('name_query', '')
+    ss['w_unitids'] = [maps['inst_by_id'][u] for u in params.get('unitids', []) if u in maps['inst_by_id']]
+
+    cips = params.get('cip_codes', cip_cfg.get('cip_codes', []))
+    ss['w_cips'] = [maps['cip_by_code'][c] for c in cips if c in maps['cip_by_code']]
+
+    award_levels = params.get('award_levels', cip_cfg.get('award_levels', []))
+    quick, other = [], list(award_levels)
+    for name, codes in QUICK_PICKS.items():
+        if all(c in other for c in codes):
+            quick.append(name)
+            other = [c for c in other if c not in codes]
+    ss['w_quick'] = quick
+    ss['w_aw'] = [maps['aw_by_code'][c] for c in other if c in maps['aw_by_code']]
+
+    ss['w_resid'] = bool(params.get('include_residual', False))
+    wage = params.get('aggregation_mode', labor_aggregator.MODE_WEIGHTED)
+    ss['w_wage'] = WAGE_METHODS.get(wage, WAGE_METHODS[labor_aggregator.MODE_WEIGHTED])[0]
+    ss['_link_soc'] = params.get('soc_include')   # applied when the occupation picker first appears
+    # A link that names any filter runs its report straight away.
+    ss['_run_on_load'] = bool(params)
 
 
-def _awlevel_label_or_blank(v) -> str:
-    if v is None or (isinstance(v, float) and pd.isna(v)):
+def write_link(selections: dict) -> None:
+    """Put the applied filters in the page address so the link can be shared."""
+    wanted = reports_summary.encode_selections(selections)
+    current = {k: st.query_params[k] for k in st.query_params}
+    if current != wanted:
+        st.query_params.clear()
+        st.query_params.update(wanted)
+
+
+# ---------------------------------------------------------------------------
+# Sidebar
+# ---------------------------------------------------------------------------
+
+def render_sidebar(v1_data: dict, maps: dict) -> Tuple[dict, bool]:
+    """Draw the filters. Returns (current selections, Generate clicked)."""
+    years_cfg: dict = v1_data['years_cfg']
+    sb = st.sidebar
+
+    # The button comes first so it is always in view; the filters below it
+    # are read in the same pass.
+    generate = sb.button('Generate report', type='primary', width='stretch', key='w_generate')
+    sb.caption('Change filters below, then press the button.')
+
+    sb.header('Institutions')
+    mode_label = sb.radio(
+        'Which institutions', options=list(MODES.values()), key='w_mode',
+        help='Choosing one state also sets the state used for wages and job openings. '
+             'With several states, labor figures are shown for the U.S. only.',
+    )
+    mode = MODE_LABEL_TO_KEY[mode_label]
+    states: List[str] = []
+    name_query = ''
+    unitids: List[int] = []
+    if mode == 'national':
+        sb.caption('Every institution with a completion in the programs you choose below.')
+    elif mode == 'state':
+        states = sb.multiselect('State', options=maps['states'], key='w_states')
+    elif mode == 'name':
+        name_query = sb.text_input('Institution name contains', key='w_name')
+    elif mode == 'unitids':
+        picks = sb.multiselect(
+            'Institutions', options=list(maps['inst'].keys()), key='w_unitids',
+            placeholder='Type a name',
+        )
+        unitids = [maps['inst'][p] for p in picks]
+
+    sb.header('Programs')
+    cip_picks = sb.multiselect(
+        'Programs (CIP codes)', options=list(maps['cip'].keys()), key='w_cips',
+        placeholder='Type a code or a title; leave empty for all',
+    )
+    cip_codes = [maps['cip'][p] for p in cip_picks]
+
+    quick = sb.pills(
+        'Award level quick picks', options=list(QUICK_PICKS.keys()),
+        selection_mode='multi', key='w_quick',
+    ) or []
+    aw_picks = sb.multiselect(
+        'Other award levels', options=list(maps['aw'].keys()), key='w_aw',
+        placeholder='Leave both empty for all levels',
+    )
+    award_levels = sorted({c for q in quick for c in QUICK_PICKS[q]} | {maps['aw'][p] for p in aw_picks})
+
+    # Which linked occupations count toward openings. Offered once programs
+    # are chosen; every linked occupation counts unless one is removed.
+    soc_include: Optional[List[str]] = None
+    soc_map = _soc_options(cip_codes)
+    if soc_map:
+        soc_key = 'w_socs_' + '_'.join(sorted(cip_codes))
+        if soc_key not in st.session_state:
+            from_link = st.session_state.pop('_link_soc', None)
+            by_code = {v: k for k, v in soc_map.items()}
+            st.session_state[soc_key] = (
+                [by_code[c] for c in from_link if c in by_code] if from_link is not None
+                else list(soc_map.keys())
+            )
+        soc_picks = sb.multiselect(
+            'Occupations counted toward job openings', options=list(soc_map.keys()), key=soc_key,
+            help='Each program is linked to one or more occupations. Annual openings are added '
+                 'up across the occupations listed here. Remove one if few of its hires come '
+                 'from this program (for example, college teachers for a clinical degree).',
+        )
+        picked = sorted({soc_map[p] for p in soc_picks})
+        if len(picked) < len(set(soc_map.values())):
+            soc_include = picked
+
+    with sb.expander('More options'):
+        include_residual = st.checkbox(
+            'Include "other / not classified" program rows', key='w_resid',
+            help='Adds the catch-all rows NCES reports under two-digit codes such as 99.',
+        )
+        wage_label = st.selectbox(
+            'How to combine wages across occupations',
+            options=[v[0] for v in WAGE_METHODS.values()], key='w_wage',
+        )
+        aggregation_mode = WAGE_LABEL_TO_KEY[wage_label]
+        st.caption(WAGE_METHODS[aggregation_mode][1] + ' Job openings are always added up.')
+
+    years = years_cfg['years']
+    note = f'Completions cover {years[0]}–{years[-1]}.'
+    prov = years_cfg.get('provisional_years', [])
+    if prov:
+        note += f' {", ".join(str(y) for y in prov)} is the NCES provisional release and may be revised.'
+    sb.caption(note)
+
+    selections = {
+        'mode': mode,
+        'states': sorted(states),
+        'name_query': name_query.strip(),
+        'unitids': sorted(unitids),
+        'cip_codes': sorted(cip_codes),
+        'award_levels': award_levels,
+        'include_residual': bool(include_residual),
+        'aggregation_mode': aggregation_mode,
+        'soc_include': soc_include,
+    }
+    return selections, generate
+
+
+# ---------------------------------------------------------------------------
+# Table helpers
+# ---------------------------------------------------------------------------
+
+def _award_label(v) -> str:
+    """Award-level code → the NCES label (blank for missing)."""
+    if v is None or (isinstance(v, float) and pd.isna(v)) or v is pd.NA:
         return ''
     try:
         code = int(v)
     except (TypeError, ValueError):
         return str(v)
-    label = AWLEVEL_LABELS.get(code)
-    return f'{code} — {label}' if label else f'{code}'
-
-
-def _fmt_pct(v) -> str:
-    if v is None or (isinstance(v, float) and pd.isna(v)):
-        return 'N/A'
-    return f'{v * 100:+.1f}%'
+    return AWLEVEL_LABELS.get(code, str(code))
 
 
 def _fmt_int_blank(v) -> str:
@@ -175,269 +464,209 @@ def _style_cagr_cell(v) -> str:
     return ''
 
 
-def styled_cagr_table(df: pd.DataFrame) -> 'pd.io.formats.style.Styler':
-    sty = df.style
-    if 'CAGR' in df.columns:
-        sty = sty.applymap(_style_cagr_cell, subset=['CAGR'])
-    year_cols = [
-        c for c in df.columns
-        if c.endswith(' Completions') or c.startswith('CTOTALT_')
-    ]
-    sty = sty.format({c: _fmt_int_blank for c in year_cols})
-    return sty
+def pinned_columns(df: pd.DataFrame, pin: int) -> dict:
+    """Column settings that keep the first `pin` columns in view while scrolling sideways."""
+    return {col: st.column_config.Column(pinned=True) for col in list(df.columns)[:pin]}
+
+
+def show_table(
+    df: pd.DataFrame,
+    formats: Optional[dict] = None,
+    *,
+    pin: int = 2,
+    source: str = '',
+    cagr_fill: bool = False,
+    key: Optional[str] = None,
+) -> None:
+    """
+    One table, the same way everywhere: first columns frozen, numbers
+    formatted, and the source and vintage on the line beneath it.
+    """
+    formats = {k: v for k, v in (formats or {}).items() if k in df.columns}
+    config = pinned_columns(df, pin)
+    if len(df) > STYLER_ROW_THRESHOLD:
+        st.dataframe(df, hide_index=True, width='stretch', column_config=config, key=key)
+        st.caption(f'{len(df):,} rows — number formatting is off at this size. The Excel workbook keeps it.')
+    else:
+        sty = df.style.format(formats, na_rep='')
+        if cagr_fill:
+            for col in [c for c in df.columns if 'CAGR' in str(c)]:
+                sty = sty.map(_style_cagr_cell, subset=[col])
+        st.dataframe(sty, hide_index=True, width='stretch', column_config=config, key=key)
+    if source:
+        st.caption(source)
+
+
+def how_to_read(lines: List[str], label: str = 'How to read this') -> None:
+    """Caveats, collapsed until asked for."""
+    with st.expander(label):
+        st.markdown('\n'.join(f'- {line}' for line in lines))
 
 
 # ---------------------------------------------------------------------------
-# Sidebar
+# Summary tab
 # ---------------------------------------------------------------------------
 
-def render_sidebar(v1_data: dict) -> Optional[dict]:
-    metadata: pd.DataFrame = v1_data['metadata']
-    cip_titles: pd.DataFrame = v1_data['cip_titles']
-    cip_cfg: dict = v1_data['cip_cfg']
-    years_cfg: dict = v1_data['years_cfg']
+def _pct(v, signed: bool = True) -> str:
+    if v is None or pd.isna(v):
+        return 'n/a'
+    return f'{v:+.1%}' if signed else f'{v:.1%}'
 
-    st.sidebar.header('Selection')
 
-    selection_mode = st.sidebar.radio(
-        'Mode',
-        options=[
-            'All institutions nationally',
-            'By state(s)',
-            'By institution name',
-            'Specific UNITIDs',
-            'From institutions.csv config',
-        ],
-        index=1,
-        help='How to choose institutions for the IPEDS slice. '
-             'Multi-state selections collapse to "U.S." for the labor join.',
-    )
+def _num(v, prefix: str = '') -> str:
+    if v is None or pd.isna(v):
+        return 'n/a'
+    return f'{prefix}{v:,.0f}'
 
-    states_selected: List[str] = []
-    name_query = ''
-    chosen_unitids: List[int] = []
 
-    if selection_mode == 'All institutions nationally':
-        st.sidebar.info(
-            'Institutions will be auto-selected based on the **CIP codes** you '
-            'choose below — every institution with at least one completion in '
-            'those programs across any year. Leave the CIP filter empty to '
-            'include every institution with any completions.',
-            icon='💡',
+def trend_chart(trend: pd.DataFrame, start_year: int) -> alt.Chart:
+    """Completions indexed to the first year, selected vs national."""
+    long = pd.concat([
+        pd.DataFrame({'Year': trend['Year'].astype(str), 'Group': 'Selected institutions',
+                      'Index': trend['Selected Index'], 'Completions': trend['Selected']}),
+        pd.DataFrame({'Year': trend['Year'].astype(str), 'Group': 'National',
+                      'Index': trend['National Index'], 'Completions': trend['National']}),
+    ]).dropna(subset=['Index'])
+    return (
+        alt.Chart(long)
+        .mark_line(point=True, strokeWidth=3)
+        .encode(
+            x=alt.X('Year:O', title=None, axis=alt.Axis(labelAngle=0)),
+            y=alt.Y('Index:Q', title=f'Completions ({start_year} = 100)', scale=alt.Scale(zero=False)),
+            color=alt.Color('Group:N', title=None,
+                            scale=alt.Scale(domain=['Selected institutions', 'National'],
+                                            range=[APU_BRICK_RED, APU_GRAY]),
+                            legend=alt.Legend(orient='top')),
+            tooltip=['Group', 'Year', alt.Tooltip('Completions:Q', format=','),
+                     alt.Tooltip('Index:Q', format='.1f')],
         )
-    elif selection_mode == 'By state(s)':
-        all_states = sorted(metadata['STABBR'].dropna().unique().tolist())
-        states_selected = st.sidebar.multiselect(
-            'State(s)', options=all_states,
-            default=['CA'] if 'CA' in all_states else [],
+        .properties(height=300)
+    )
+
+
+def render_summary_tab(dataset: dict) -> None:
+    vintage = dataset['vintage']
+    head = reports_summary.headline(dataset)
+    start, end = head['start_year'], head['end_year']
+    labor = reports_summary.labor_headline(dataset)
+
+    # Two rows of three, so labels stay readable on a laptop screen.
+    sel, nat = head['selected'], head['national']
+    row1 = st.columns(3)
+    row1[0].metric(
+        f'{end} completions, selected', _num(sel['completions']),
+        delta=f"{_pct(sel['change'])} since {start}" if not pd.isna(sel['change']) else None,
+        border=True,
+        help=f"Awards conferred by the selected institutions. Average yearly change {_pct(sel['cagr'])}.",
+    )
+    row1[1].metric(
+        f'{end} completions, national', _num(nat['completions']),
+        delta=f"{_pct(nat['change'])} since {start}" if not pd.isna(nat['change']) else None,
+        border=True,
+        help=f"All U.S. institutions, same programs and award levels. Average yearly change {_pct(nat['cagr'])}.",
+    )
+    row1[2].metric(
+        'Selected share of national', _pct(head['share_of_national'], signed=False), border=True,
+        help=f'Selected completions as a share of national completions in {end}.',
+    )
+    if labor:
+        us = labor['national']
+        st_row = labor['state'] or us
+        where = labor['state_name'] if labor['state'] else 'U.S.'
+        has_state_projection = labor['state'] is not None and not pd.isna(st_row['Annual Openings'])
+        proj = st_row if has_state_projection else us
+        proj_where = where if has_state_projection else 'U.S.'
+        row2 = st.columns(3)
+        row2[0].metric(
+            f'Median wage, {where}', _num(st_row['Median Annual Wage'], '$'), border=True,
+            help=f"U.S.: {_num(us['Median Annual Wage'], '$')}. {vintage.get('oews_label', '')}.",
         )
-    elif selection_mode == 'By institution name':
-        name_query = st.sidebar.text_input('Search institution name', value='')
-    elif selection_mode == 'Specific UNITIDs':
-        all_unitids = sorted(int(u) for u in metadata['UNITID'].dropna())
-        label_map = {
-            f'{u} — {metadata[metadata.UNITID==u].iloc[0]["INSTNM"]}': u
-            for u in all_unitids[:200]
-        }
-        picks = st.sidebar.multiselect(
-            'Institutions (first 200 shown)',
-            options=list(label_map.keys()),
+        row2[1].metric(
+            f'Projected job growth, {proj_where}', _pct(proj['Projected 10-yr Growth %']), border=True,
+            help=f"Ten-year change in employment. U.S.: {_pct(us['Projected 10-yr Growth %'])}. "
+                 f"{proj['Projection Source']}.",
         )
-        chosen_unitids = [label_map[p] for p in picks]
-
-    st.sidebar.divider()
-    st.sidebar.header('Program filters')
-
-    cip_label_map = {
-        _cip_label(c, cip_titles): c
-        for c in sorted(cip_titles['CIPCODE'].dropna().unique())
-    } if not cip_titles.empty else {}
-    default_cips = []
-    for c in cip_cfg.get('cip_codes', []):
-        for lbl, code in cip_label_map.items():
-            if code == c:
-                default_cips.append(lbl)
-                break
-    cip_picks = st.sidebar.multiselect(
-        'CIP codes (leave empty for all)',
-        options=list(cip_label_map.keys()),
-        default=default_cips,
-    )
-    cip_codes = [cip_label_map[p] for p in cip_picks]
-
-    aw_label_map = {_awlevel_label(code): code for code in sorted(AWLEVEL_LABELS.keys())}
-    default_aws = [_awlevel_label(c) for c in cip_cfg.get('award_levels', []) if c in AWLEVEL_LABELS]
-    aw_picks = st.sidebar.multiselect(
-        'Award levels (leave empty for all)',
-        options=list(aw_label_map.keys()),
-        default=default_aws,
-    )
-    award_levels = [aw_label_map[p] for p in aw_picks]
-
-    include_residual = st.sidebar.checkbox('Include CIP 99 residual rollups', value=False)
-
-    # Which linked occupations count toward openings. Offered once CIPs are
-    # chosen; every linked occupation counts unless the user removes one.
-    soc_include: Optional[List[str]] = None
-    if cip_codes:
-        linked = labor_occupations.linked_occupations(
-            _crosswalk_pairs(v1_data['crosswalk']), cip_codes,
+        row2[2].metric(
+            f'Job openings a year, {proj_where}', _num(proj['Annual Openings']), border=True,
+            help=f"Added up across {_num(proj['Occupations Counted'])} linked occupation(s). "
+                 f"U.S.: {_num(us['Annual Openings'])}. {proj['Projection Source']}.",
         )
-        soc_label_map = {
-            f'{code} — {title}': code
-            for code, title in zip(linked['SOCCode'], linked['SOCTitle'])
-        }
-        if soc_label_map:
-            soc_picks = st.sidebar.multiselect(
-                'Occupations counted toward openings',
-                options=list(soc_label_map.keys()),
-                default=list(soc_label_map.keys()),
-                help='The NCES crosswalk links each program to one or more occupations. '
-                     'Annual openings are summed across the occupations listed here. '
-                     'Remove an occupation if few of its hires come from this program '
-                     '(for example, postsecondary teachers for a clinical degree).',
-            )
-            picked = sorted({soc_label_map[p] for p in soc_picks})
-            if len(picked) < len(set(soc_label_map.values())):
-                soc_include = picked
-
-    st.sidebar.divider()
-    st.sidebar.header('Labor settings')
-
-    # Build the option list using display labels (professional, not lowercase
-    # with underscores) and the per-option help text appended via newlines.
-    mode_label_options = [v[0] for v in LABOR_MODE_OPTIONS.values()]
-    default_label = LABOR_MODE_OPTIONS[labor_aggregator.MODE_WEIGHTED][0]
-    mode_label = st.sidebar.selectbox(
-        'CIP → SOC aggregation method',
-        options=mode_label_options,
-        index=mode_label_options.index(default_label),
-        help=(
-            'The NCES crosswalk maps each CIP to multiple SOC occupations. '
-            'Pick how the labor signals (wages, growth, openings) should be '
-            'combined across those SOCs when reporting one number per CIP.\n\n'
-            '**Employment-weighted (recommended):** weights each SOC by its '
-            'national employment count, so common occupations dominate the '
-            'average. Closest to "what most graduates actually earn / face."\n\n'
-            '**Median of medians (unweighted):** takes the central SOC value '
-            'across linked SOCs, treating each equally. Useful if you '
-            'distrust employment counts or want a non-weighted view.\n\n'
-            '**Flat — one row per CIP × SOC:** no aggregation. Returns every '
-            '(CIP, SOC, state) row separately for drilldown / auditing.'
-        ),
-    )
-    aggregation_mode = LABOR_MODE_LABEL_TO_KEY[mode_label]
-    # Show the help text for the currently-selected option below the picker.
-    _, current_help = LABOR_MODE_OPTIONS[aggregation_mode]
-    st.sidebar.caption(current_help)
-
-    st.sidebar.caption(
-        f'Years: {years_cfg["years"][0]}–{years_cfg["years"][-1]}  '
-        f'(CAGR {years_cfg["cagr_start_year"]} → {years_cfg["cagr_end_year"]})'
-    )
-    _prov = years_cfg.get('provisional_years', [])
-    if _prov:
-        st.sidebar.caption(
-            f'⚠️ {", ".join(str(y) for y in _prov)} completions are the NCES '
-            'provisional release (subject to revision).'
-        )
-
-    generate = st.sidebar.button(
-        'Generate Combined Report', type='primary', use_container_width=True,
-    )
-    if not generate:
-        return None
-
-    return {
-        'selection_mode': selection_mode,
-        'states': states_selected,
-        'name_query': name_query,
-        'chosen_unitids': chosen_unitids,
-        'cip_codes': cip_codes,
-        'award_levels': award_levels,
-        'include_residual': include_residual,
-        'aggregation_mode': aggregation_mode,
-        'soc_include': soc_include,
-    }
-
-
-def _crosswalk_pairs(crosswalk_df: pd.DataFrame) -> pd.DataFrame:
-    """Crosswalk rows that link a real program to a real occupation."""
-    from core import crosswalk as core_crosswalk
-    return crosswalk_df[
-        (crosswalk_df['CIPCODE'] != core_crosswalk.SENTINEL_CIP)
-        & (crosswalk_df['SOCCode'] != core_crosswalk.SENTINEL_SOC)
-    ]
-
-
-def _resolve_unitids_from_ui(
-    selections: dict,
-    metadata: pd.DataFrame,
-    ca_dict: Optional[Dict[int, pd.DataFrame]] = None,
-) -> Tuple[List[int], str]:
-    mode = selections['selection_mode']
-    if mode == 'All institutions nationally':
-        # Auto-pick every institution with at least one completion in the
-        # user's CIP filter (or every institution if no CIP filter set).
-        if ca_dict is None:
-            return [], 'national'
-        cip_set = {str(c).strip() for c in (selections.get('cip_codes') or [])} or None
-        aw_set = {int(a) for a in (selections.get('award_levels') or [])} or None
-        uids: set = set()
-        for df in ca_dict.values():
-            sub = df
-            if 'IS_CIP_6DIGIT' in sub.columns:
-                sub = sub[sub['IS_CIP_6DIGIT'] == True]  # noqa: E712
-            if cip_set:
-                sub = sub[sub['CIPCODE'].isin(cip_set)]
-            if aw_set:
-                sub = sub[sub['AWLEVEL'].isin(aw_set)]
-            uids.update(int(u) for u in sub['UNITID'].dropna())
-        return sorted(uids), 'national'
-    if mode == 'By state(s)':
-        states = selections['states']
-        if not states:
-            return [], 'custom'
-        df = metadata[metadata['STABBR'].isin(states)]
-        label = '_'.join(sorted(states))
-        return sorted(int(u) for u in df['UNITID'].dropna()), label
-    if mode == 'By institution name':
-        q = selections['name_query'].strip().lower()
-        if not q:
-            return [], 'search'
-        mask = metadata['INSTNM'].astype(str).str.lower().str.contains(q, na=False, regex=False)
-        return sorted(int(u) for u in metadata[mask]['UNITID'].dropna()), 'search'
-    if mode == 'Specific UNITIDs':
-        return sorted(set(int(u) for u in selections['chosen_unitids'])), 'custom'
-    if mode == 'From institutions.csv config':
-        csv_path = PROJECT_ROOT / 'config' / 'institutions.csv'
-        if not csv_path.exists():
-            return [], 'custom'
-        cfg = pd.read_csv(csv_path)
-        if 'UNITID' not in cfg.columns:
-            return [], 'custom'
-        ids = [int(u) for u in cfg['UNITID'].dropna()]
-        in_meta = set(metadata['UNITID'].dropna().astype(int))
-        return sorted(set(ids) & in_meta), 'custom'
-    return [], 'custom'
-
-
-# ---------------------------------------------------------------------------
-# Tab renderers
-# ---------------------------------------------------------------------------
-
-def _render_institutions_tab(institutions_view: pd.DataFrame, n_selected: int) -> None:
-    n_with_data = len(institutions_view)
-    no_data = n_selected - n_with_data
-    if no_data > 0:
         st.caption(
-            f'You selected **{n_selected:,}** institutions; **{n_with_data:,}** of them '
-            f'had at least one completion in your filtered CIP × Award Level. '
-            f'{no_data:,} selected institutions had no matching completions and are not shown.'
+            f"Wage and job figures cover {_num(us['Occupations Counted'])} linked occupation(s); "
+            'see the Labor tab for each one. '
+            + labor_vintages.source_line(vintage, 'oews', 'projections',
+                                         *(['edd'] if dataset['primary_state'] == 'CA' else []))
         )
     else:
+        st.caption('Wage, job growth and openings are listed by program below — they cannot be '
+                   'added together across programs.')
+
+    left, right = st.columns([3, 2])
+    trend = reports_summary.trend_frame(dataset)
+    with left:
+        st.markdown(f'**Completions trend, {start}–{end}**')
+        if trend['Selected Index'].notna().any() or trend['National Index'].notna().any():
+            st.altair_chart(trend_chart(trend, start), use_container_width=True)
+        else:
+            st.info('No completions in the first year, so a trend line cannot be drawn.')
+    with right:
+        st.markdown('**Completions by year**')
+        show_table(
+            trend[['Year', 'Selected', 'National']].assign(Year=trend['Year'].astype(str)),
+            {'Selected': '{:,.0f}', 'National': '{:,.0f}'}, pin=1,
+            source=labor_vintages.source_line(vintage, 'completions'),
+        )
+
+    st.markdown('**By program**')
+    bp = reports_summary.by_program(dataset)
+    formats = {}
+    for col in bp.columns:
+        if 'Completions' in col or 'Openings' in col:
+            formats[col] = '{:,.0f}'
+        elif 'Change' in col or 'Growth' in col:
+            formats[col] = '{:+.1%}'
+        elif 'Wage' in col:
+            formats[col] = '${:,.0f}'
+    show_table(bp, formats, source=labor_vintages.source_line(
+        vintage, 'completions', 'oews', 'projections', *(['edd'] if dataset['primary_state'] == 'CA' else [])))
+
+    how_to_read([
+        '**Completions** are awards conferred, first majors only, for the programs and award '
+        'levels in your filters. "Selected" is the institutions you chose; "National" is every '
+        'U.S. institution.',
+        f'**Change since {start}** is the total change over the five reporting years, not a '
+        'yearly rate.',
+        '**Wages** come from a different year than completions, and **projections** look ten '
+        'years ahead from their own base year. Compare levels, not year-to-year movement, '
+        'across sources.',
+        '**Job openings** are added up across the occupations linked to the program. A linked '
+        'occupation usually hires from many programs, so openings overstate the jobs open to '
+        'this program\'s graduates alone.',
+        'Outside California the tool has no state projection; growth and openings shown are '
+        'for the U.S.',
+    ])
+
+
+# ---------------------------------------------------------------------------
+# Institutions tab
+# ---------------------------------------------------------------------------
+
+def render_institutions_tab(dataset: dict) -> None:
+    completions = dataset['completions']
+    vintage = dataset['vintage']
+    years_cfg = completions['years_cfg']
+    start_year, end_year = years_cfg['cagr_start_year'], years_cfg['cagr_end_year']
+    institutions_view = completions['institutions_view']
+    n_selected = dataset.get('n_selected', len(institutions_view))
+    n_with_data = len(institutions_view)
+
+    st.subheader('Institutions with completions')
+    if n_selected > n_with_data:
+        _, n_active = reports_summary.programs_found(dataset)
         st.caption(
-            f'All **{n_with_data:,}** selected institutions had at least one matching completion.'
+            f'{n_with_data:,} of the {n_selected:,} selected institutions reported the chosen '
+            f'programs ({n_active:,} with at least one completion). The other '
+            f'{n_selected - n_with_data:,} are not listed.'
         )
     view = institutions_view.copy()
     if 'CONTROL' in view.columns:
@@ -447,462 +676,364 @@ def _render_institutions_tab(institutions_view: pd.DataFrame, n_selected: int) -
     if 'CARNEGIE' in view.columns:
         view['Carnegie Classification'] = view['CARNEGIE'].map(CARNEGIE_LABELS)
     show_cols = [c for c in (
-        'UNITID', 'INSTNM', 'STABBR', 'CITY',
-        'Control', 'Level', 'CARNEGIE', 'Carnegie Classification',
-        'HD_SOURCE_YEAR',
+        'INSTNM', 'UNITID', 'CITY', 'STABBR', 'Control', 'Level', 'Carnegie Classification',
     ) if c in view.columns]
-    st.dataframe(
+    show_table(
         view[show_cols].rename(columns={
-            'INSTNM': 'Institution', 'STABBR': 'State', 'CITY': 'City',
-            'CARNEGIE': 'Carnegie Code', 'HD_SOURCE_YEAR': 'HD Source Year',
-        }).sort_values('UNITID').reset_index(drop=True),
-        hide_index=True, use_container_width=True,
+            'INSTNM': 'Institution', 'STABBR': 'State', 'CITY': 'City', 'UNITID': 'IPEDS ID',
+        }).sort_values('Institution').reset_index(drop=True),
+        pin=1, source='Source: NCES IPEDS Institutional Characteristics.',
     )
 
-
-def _render_cagr_tab(cagr_df: pd.DataFrame, start_year: int, end_year: int) -> None:
+    st.subheader('Completions by institution and program')
+    cagr_df = completions['cagr_df']
     if cagr_df.empty:
-        st.info('No rows match your filters. Try widening the CIP or award-level selection.')
+        st.info('No rows match your filters. Try more programs or award levels.')
         return
-    flag_counts = cagr_df['Flag'].value_counts().to_dict()
-    st.caption('  •  '.join(f'{k}: {v}' for k, v in flag_counts.items()))
-    display = cagr_df.copy()
-    rename = {f'CTOTALT_{y}': f'{y} Completions' for y in range(start_year, end_year + 1)}
-    rename.update({
-        'INSTNM': 'Institution', 'STABBR': 'State',
-        'CIPTitle': 'CIP Title', 'AWLEVEL': 'Award Level',
+    display = cagr_df.rename(columns={
+        **{f'CTOTALT_{y}': str(y) for y in range(start_year, end_year + 1)},
+        'INSTNM': 'Institution', 'STABBR': 'State', 'CIPCODE': 'CIP Code',
+        'CIPTitle': 'Program', 'AWLEVEL': 'Award Level', 'UNITID': 'IPEDS ID',
     })
-    display = display.rename(columns=rename)
     if 'Award Level' in display.columns:
-        display['Award Level'] = display['Award Level'].apply(_awlevel_label_or_blank)
-    if 'CAGR' in display.columns:
-        display['CAGR'] = pd.to_numeric(display['CAGR'], errors='coerce') * 100
-    cagr_col_config = {
-        'CAGR': st.column_config.NumberColumn(
-            'CAGR', help=f'{start_year} → {end_year} CAGR of completions.',
-            format='%+.1f%%',
-        ),
-    }
-    if len(display) > STYLER_ROW_THRESHOLD:
-        st.caption(f'⚡ {len(display):,} rows — coloring disabled for perf. Excel keeps colors.')
-        st.dataframe(display, hide_index=True, use_container_width=True, column_config=cagr_col_config)
-    else:
-        st.dataframe(
-            styled_cagr_table(display),
-            hide_index=True, use_container_width=True, column_config=cagr_col_config,
-        )
-
-
-def _render_market_view_tab(mv_long: pd.DataFrame, start_year: int, end_year: int) -> None:
+        display['Award Level'] = display['Award Level'].apply(_award_label)
+    year_cols = [str(y) for y in range(start_year, end_year + 1)]
+    show_all = st.toggle('Show rows with no completions in any year', value=False, key='w_show_empty_inst')
+    shown = display if show_all else reports_summary.drop_empty_rows(display, year_cols, zero_is_empty=True)
+    hidden = len(display) - len(shown)
+    order = [c for c in ('Institution', 'Program', 'Award Level') if c in shown.columns]
+    order += [c for c in shown.columns if c not in order]
     st.caption(
-        f'Six rows per program (CIP × Award Level), grouped Selected then National. '
-        f'For each: **Completions**, **Programs (degree-conferring)** = institutions that '
-        f'conferred ≥1 degree, and **Programs (all reported, incl. 0 graduates)** = '
-        f'institutions that reported the program even if no one graduated yet (captures new '
-        f'programs pre-first-cohort; counted per year, so closed programs drop out). '
-        f'The CAGR column is the {start_year}→{end_year} CAGR for that row\'s metric.'
+        f'{len(shown):,} rows' + (f' ({hidden:,} with no completions hidden)' if hidden else '')
+        + f'. CAGR is the average yearly change {start_year}–{end_year}.'
     )
+    show_table(
+        shown[order], {**{c: _fmt_int_blank for c in year_cols}, 'CAGR': '{:+.1%}'},
+        pin=3, cagr_fill=True, source=labor_vintages.source_line(vintage, 'completions'),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Market tab
+# ---------------------------------------------------------------------------
+
+def render_market_tab(dataset: dict) -> None:
+    completions = dataset['completions']
+    vintage = dataset['vintage']
+    years_cfg = completions['years_cfg']
+    start_year, end_year = years_cfg['cagr_start_year'], years_cfg['cagr_end_year']
+    mv_long = dataset.get('market_view_long_augmented', completions['market_view_long'])
+
+    st.subheader('Selected institutions vs. national')
     if mv_long.empty:
         st.info('No rows match your filters.')
         return
-    display = mv_long.copy()
+    display = mv_long.rename(columns={'CIPCODE': 'CIP Code', 'CIP Title': 'Program'}).copy()
     if 'Award Level' in display.columns:
-        display['Award Level'] = display['Award Level'].apply(_awlevel_label_or_blank)
-    if 'CAGR' in display.columns:
-        display['CAGR'] = pd.to_numeric(display['CAGR'], errors='coerce') * 100
-    col_config = {
-        'CAGR': st.column_config.NumberColumn(
-            'CAGR', help=f'{start_year} → {end_year} CAGR.', format='%+.1f%%',
-        ),
-    }
+        display['Award Level'] = display['Award Level'].apply(_award_label)
+    display['Geography'] = display['Geography'].replace({'Selected': 'Selected institutions'})
+    display['Metric'] = display['Metric'].replace({
+        'Programs (degree-conferring)': 'Institutions conferring awards',
+        'Programs (all reported, incl. 0 graduates)': 'Institutions reporting the program',
+    })
     year_cols = [c for c in display.columns if str(c).isdigit()]
-    if len(display) > STYLER_ROW_THRESHOLD:
-        st.caption(f'⚡ {len(display):,} rows — gradient disabled for perf. Excel keeps it.')
-        st.dataframe(display, hide_index=True, use_container_width=True, column_config=col_config)
-    else:
-        sty = display.style
-        if 'CAGR' in display.columns:
-            sty = sty.background_gradient(subset=['CAGR'], cmap='RdYlGn', vmin=-30, vmax=30)
-        sty = sty.format({c: _fmt_int_blank for c in year_cols})
-        st.dataframe(sty, hide_index=True, use_container_width=True, column_config=col_config)
-
-
-def _render_labor_long_tab(labor_long: pd.DataFrame, primary_state: str, vintage: dict) -> None:
-    st.caption(
-        f'One row per program × geography × source × metric. Geography shows the U.S. '
-        f'and the primary state ({primary_state}). Labor data is keyed to occupations, so it '
-        f'does not vary by award level. Wages are {vintage.get("aggregation_label", "")} '
-        f'across the linked occupations; annual openings are the sum across the '
-        f'occupations counted.\n\n'
-        + labor_vintages.source_line(vintage, 'oews', 'projections', 'edd')
+    show_all = st.toggle('Show empty rows', value=False, key='w_show_empty_market')
+    shown = display if show_all else reports_summary.drop_empty_rows(display, year_cols)
+    hidden = len(display) - len(shown)
+    order = [c for c in ('Program', 'Award Level', 'Geography', 'Metric') if c in shown.columns]
+    order += [c for c in shown.columns if c not in order]
+    st.caption(f'{len(shown):,} rows' + (f' ({hidden:,} empty rows hidden)' if hidden else '') + '.')
+    show_table(
+        shown[order], {**{c: _fmt_int_blank for c in year_cols}, 'CAGR': '{:+.1%}'},
+        pin=4, cagr_fill=True, source=labor_vintages.source_line(vintage, 'completions'),
     )
-    if labor_long.empty:
-        st.info(
-            'No labor rows match your CIP filter. Either no CIPs were selected, '
-            'or the selected CIPs have no occupation link (see Unmatched CIPs tab).'
+    how_to_read([
+        'Each program and award level has up to three rows for the selected institutions and '
+        'three for the nation.',
+        '**Completions** — awards conferred.',
+        '**Institutions conferring awards** — institutions with at least one completion that year.',
+        '**Institutions reporting the program** — institutions that listed the program even with '
+        'no graduates yet. This catches new programs before their first class finishes; a program '
+        'that closes drops out the year it stops reporting.',
+        f'**CAGR** is the average yearly change in that row from {start_year} to {end_year}. '
+        'The Flag column says why a CAGR is blank.',
+    ])
+
+
+# ---------------------------------------------------------------------------
+# Labor tab
+# ---------------------------------------------------------------------------
+
+def render_labor_tab(dataset: dict, selections: dict) -> None:
+    vintage = dataset['vintage']
+    state = dataset['primary_state']
+    is_ca = state == 'CA'
+    edd_key = ['edd'] if is_ca else []
+    go = reports_summary.growth_openings_rows(dataset)
+    occupation_detail = dataset.get('occupation_detail', pd.DataFrame())
+    unmatched = dataset.get('unmatched_filtered', [])
+
+    if selections.get('cip_codes') and unmatched:
+        cip_titles = dataset['completions']['cip_titles']
+        titles = dict(zip(cip_titles['CIPCODE'], cip_titles['CIPTitle']))
+        st.warning(
+            'No labor figures for: '
+            + '; '.join(f'{c} {titles.get(c, "")}'.strip() for c in unmatched)
+            + '. The NCES crosswalk links these programs to no occupation.'
         )
+    if go.empty:
+        st.info('No labor figures for this selection. Choose a program that is linked to an occupation.')
         return
-    display = labor_long.copy()
-    # Format Value column nicely by Metric type
-    def _format_row(row):
-        v = row['Value']
-        m = row['Metric']
-        if pd.isna(v):
-            return ''
-        if 'Growth' in m:
-            return f'{v * 100:+.1f}%'
-        if 'Wage' in m:
-            return f'${v:,.0f}'
-        if 'Openings' in m:
-            return f'{v:,.0f}'
-        if 'Employment' in m:
-            return f'{v:,.0f}'
-        return f'{v:,.2f}'
 
-    display['Display Value'] = display.apply(_format_row, axis=1)
-    show_cols = ['CIP Code', 'CIP Title', 'Geography', 'Source', 'Metric',
-                 'Display Value', '# Linked SOCs']
-    st.dataframe(
-        display[show_cols].rename(columns={'Display Value': 'Value'}),
-        hide_index=True, use_container_width=True,
-    )
-
-
-def _styled(df: pd.DataFrame, fmt_map: dict) -> 'pd.io.formats.style.Styler':
-    """
-    Display a DataFrame with thousands separators / currency / percent via a
-    pandas Styler. Styler.format is display-only, so columns stay numerically
-    sortable in st.dataframe. Use '{:,.0f}' / '${:,.0f}' for counts/wages and
-    '{:+.1%}' for DECIMAL growth rates (0.052 → '+5.2%'). NaN renders blank.
-    """
-    fmt_map = {k: v for k, v in fmt_map.items() if k in df.columns}
-    return df.style.format(fmt_map, na_rep='')
-
-
-def _render_wage_detail_tab(labor_aggregated: pd.DataFrame, vintage: dict) -> None:
-    if labor_aggregated.empty:
-        st.info('No wage rows match your CIP filter.')
-        return
-    cols = [
-        'CIPCODE', 'CIPTitle', 'PRIM_STATE', 'soc_count',
-        'wage_a_median', 'wage_a_mean', 'wage_a_pct10', 'wage_a_pct90',
-        'tot_emp', 'n_suppressed_wage',
-    ]
-    cols = [c for c in cols if c in labor_aggregated.columns]
-    display = rename_for_display(labor_aggregated[cols], vintage)
+    st.subheader('Growth and openings')
     st.caption(
-        f'Wages combined across each program\'s linked occupations using '
-        f'{vintage.get("aggregation_label", "")}. '
-        + labor_vintages.source_line(vintage, 'oews')
+        'One row for the U.S. and one for the selected state. Wages and growth are combined '
+        f'across the counted occupations using {vintage.get("aggregation_label", "")}; openings '
+        'are added up.'
     )
-    st.dataframe(
-        _styled(display, {
-            'Annual Median Wage': '${:,.0f}',
-            'Annual Mean Wage': '${:,.0f}',
-            'Wage — 10th Percentile': '${:,.0f}',
-            'Wage — 90th Percentile': '${:,.0f}',
-            'Total Employment': '{:,.0f}',
-            '# of Linked SOC Occupations': '{:,.0f}',
-            '# Suppressed Wage Cells': '{:,.0f}',
-        }),
-        hide_index=True, use_container_width=True,
+    show_table(
+        go, {
+            'Projected 10-yr Growth %': '{:+.1%}', 'Annual Openings': '{:,.0f}',
+            'Occupations Counted': '{:,.0f}', 'Median Annual Wage': '${:,.0f}', 'Employment': '{:,.0f}',
+        }, pin=3,
+        source=labor_vintages.source_line(vintage, 'projections', *edd_key, 'oews'),
     )
 
-
-def _render_saturation_tab(saturation: pd.DataFrame, caveat: str) -> None:
-    st.warning(caveat, icon='⚠️')
-    if saturation.empty:
-        st.info('No saturation rows — pick at least one CIP with a SOC mapping.')
-        return
-    st.dataframe(
-        _styled(saturation.copy(), {
-            'Annual Completions': '{:,.0f}',
-            'Annual Openings': '{:,.0f}',
-            'Completions per Opening': '{:,.2f}',
-            'Median Annual Wage': '${:,.0f}',
-        }),
-        hide_index=True, use_container_width=True,
-    )
+    st.subheader('By occupation')
     st.caption(
-        '**Completions per Opening** = annual completions ÷ annual openings '
-        '(>1 = more graduates than annual openings; <1 = fewer). The Reading '
-        'column describes the arithmetic, not a recommendation — a program with '
-        '"more completions than openings" may still be worth growing (graduates '
-        'may leave the state, fill adjacent occupations, or pursue further study).'
+        'Each linked occupation with its own figures. The total row adds up the occupations '
+        'marked as counted. Change which ones count in the sidebar.'
     )
-
-
-def _render_growth_openings_tab(
-    labor_aggregated: pd.DataFrame, occupation_detail: pd.DataFrame, vintage: dict,
-) -> None:
-    if labor_aggregated.empty and occupation_detail.empty:
-        st.info('No labor rows match your CIP filter.')
-        return
-    st.markdown('**By occupation**')
-    st.caption(
-        'Each linked occupation with its own figures. The total row sums annual '
-        'openings across the occupations marked as counted. '
-        + labor_vintages.source_line(vintage, 'projections', 'edd', 'oews', 'crosswalk')
-    )
-    st.dataframe(
-        _styled(occupation_detail, {
-            'U.S. Employment': '{:,.0f}',
-            'U.S. Median Annual Wage': '${:,.0f}',
-            'Projected 10-yr Growth % (BLS)': '{:+.1%}',
-            'Annual Openings (BLS national)': '{:,.0f}',
-            'State Employment': '{:,.0f}',
-            'State Median Annual Wage': '${:,.0f}',
-            'Projected 10-yr Growth % (CA)': '{:+.1%}',
-            'Annual Openings (CA)': '{:,.0f}',
+    show_table(
+        occupation_detail.drop(columns=['CIP Title'], errors='ignore'), {
+            'U.S. Employment': '{:,.0f}', 'U.S. Median Annual Wage': '${:,.0f}',
+            'Projected 10-yr Growth % (BLS)': '{:+.1%}', 'Annual Openings (BLS national)': '{:,.0f}',
+            'State Employment': '{:,.0f}', 'State Median Annual Wage': '${:,.0f}',
+            'Projected 10-yr Growth % (CA)': '{:+.1%}', 'Annual Openings (CA)': '{:,.0f}',
             'Median Annual Wage (CA EDD)': '${:,.0f}',
-        }),
-        hide_index=True, use_container_width=True,
-    )
-    st.markdown('**By program**')
-    st.caption(
-        f'BLS columns are national 10-year projections ({vintage.get("projections_span", "")}). '
-        f'CA columns are CA EDD 10-year projections ({vintage.get("edd_span", "")}). Growth is the '
-        'total % change over the window; openings are annual averages in whole jobs, summed '
-        'across the occupations counted. The two windows differ.'
-    )
-    cols = [
-        'CIPCODE', 'CIPTitle', 'PRIM_STATE',
-        'bls_employment_change_pct', 'bls_openings_annual_avg',
-        'ca_employment_change_pct', 'ca_openings_annual_avg',
-        'ca_median_annual_wage',
-    ]
-    cols = [c for c in cols if c in labor_aggregated.columns]
-    display = rename_for_display(labor_aggregated[cols].copy(), vintage)
-    st.dataframe(
-        _styled(display, {
-            'Projected 10-yr Growth % (BLS)': '{:+.1%}',
-            'Annual Openings (BLS national)': '{:,.0f}',
-            'Projected 10-yr Growth % (CA)': '{:+.1%}',
-            'Annual Openings (CA)': '{:,.0f}',
-            'Median Annual Wage (CA)': '${:,.0f}',
-        }),
-        hide_index=True, use_container_width=True,
+        }, pin=3,
+        source=labor_vintages.source_line(vintage, 'projections', *edd_key, 'oews', 'crosswalk'),
     )
 
+    st.subheader('Wage range')
+    agg = dataset.get('labor_aggregated_filtered', pd.DataFrame())
+    if not agg.empty:
+        wages = agg[[c for c in (
+            'CIPCODE', 'CIPTitle', 'AREA_TITLE', 'wage_a_pct10', 'wage_a_pct25', 'wage_a_median',
+            'wage_a_pct75', 'wage_a_pct90', 'wage_a_mean', 'soc_count',
+        ) if c in agg.columns]].rename(columns={
+            'CIPCODE': 'CIP Code', 'CIPTitle': 'Program', 'AREA_TITLE': 'Geography',
+            'wage_a_pct10': '10th Percentile', 'wage_a_pct25': '25th Percentile',
+            'wage_a_median': 'Median', 'wage_a_pct75': '75th Percentile',
+            'wage_a_pct90': '90th Percentile', 'wage_a_mean': 'Mean',
+            'soc_count': 'Occupations Counted',
+        })
+        money = {c: '${:,.0f}' for c in ('10th Percentile', '25th Percentile', 'Median',
+                                         '75th Percentile', '90th Percentile', 'Mean')}
+        show_table(wages, {**money, 'Occupations Counted': '{:,.0f}'}, pin=3,
+                   source=labor_vintages.source_line(vintage, 'oews'))
 
-def _render_unmatched_tab(unmatched: List[str], cip_titles: pd.DataFrame, cip_filter: List[str]) -> None:
-    if cip_filter and not unmatched:
-        st.success(
-            'All of your selected CIPs are linked to occupations in the NCES crosswalk.'
-        )
-        return
-    if not unmatched:
-        st.info('No unmatched CIPs in this selection.')
-        return
-    title_lookup = dict(zip(cip_titles['CIPCODE'], cip_titles['CIPTitle']))
-    rows = [{'CIP Code': c, 'CIP Title': title_lookup.get(c, ''),
-             'Note': 'No occupation link in the NCES CIP-SOC crosswalk'}
-            for c in unmatched]
-    st.caption(
-        f'{len(rows)} CIP code(s) in your selection have no occupation link and '
-        f'therefore have no labor signal in this report.'
+    st.subheader('Completions compared with openings')
+    saturation = dataset.get('saturation', pd.DataFrame())
+    show_table(
+        saturation.drop(columns=['CIP Title'], errors='ignore').rename(columns={'Reading': 'What the ratio says'}),
+        {'Annual Completions': '{:,.0f}', 'Annual Openings': '{:,.0f}', 'Occupations Counted': '{:,.0f}',
+         'Completions per Opening': '{:,.2f}', 'Median Annual Wage': '${:,.0f}'},
+        pin=2, source=labor_vintages.source_line(vintage, 'completions', 'projections', *edd_key),
     )
-    st.dataframe(pd.DataFrame(rows), hide_index=True, use_container_width=True)
+    how_to_read([
+        '**Completions per opening** above 1 means more graduates than yearly openings; below 1 '
+        'means fewer. It describes the arithmetic and is not a recommendation.',
+        'Openings are added up across the occupations counted. Some of those occupations draw '
+        'only a small share of their hires from this program.',
+        'Completions follow your award-level filter; openings cover every education level of '
+        'the occupations.',
+        'Graduates move across state lines, so a state\'s completions and openings are not a '
+        'closed system.',
+        'The same occupation is linked to several programs. Do not add the ratio up across programs.',
+        'The full caveat, with the source years, is on the Notes tab.',
+    ])
+
+    with st.expander('Every labor figure in one long table'):
+        labor_long = dataset.get('labor_long', pd.DataFrame())
+        if not labor_long.empty:
+            long = labor_long.copy()
+
+            def _fmt(row) -> str:
+                v, m = row['Value'], row['Metric']
+                if pd.isna(v):
+                    return ''
+                if 'Growth' in m:
+                    return f'{v * 100:+.1f}%'
+                if 'Wage' in m:
+                    return f'${v:,.0f}'
+                return f'{v:,.0f}'
+            long['Value'] = long.apply(_fmt, axis=1)
+            long = long.rename(columns={'CIP Title': 'Program', '# Linked SOCs': 'Occupations Counted'})
+            show_table(long, pin=2,
+                       source=labor_vintages.source_line(vintage, 'oews', 'projections', *edd_key))
 
 
-def _render_definitions_tab(varlist_df: pd.DataFrame, vintage: dict) -> None:
-    st.caption(
-        'IPEDS variable labels, award level / control / level / Carnegie codes, '
-        'CAGR flag meanings, and labor field definitions.'
-    )
+# ---------------------------------------------------------------------------
+# Notes tab
+# ---------------------------------------------------------------------------
+
+def definitions_frame(varlist_df: pd.DataFrame, vintage: dict) -> pd.DataFrame:
     rows = []
-    if not varlist_df.empty:
-        for _, r in varlist_df.iterrows():
-            rows.append({'Category': 'IPEDS Variable',
-                         'Code': str(r.get('varName') or ''),
-                         'Label': str(r.get('varTitle') or ''),
-                         'Source': 'NCES IPEDS Completions dictionary'})
     for code, label in AWLEVEL_LABELS.items():
-        rows.append({'Category': 'Award Level', 'Code': str(code), 'Label': label,
-                     'Source': 'NCES IPEDS Completions dictionary (AWLEVEL)'})
-    for code, label in CONTROL_LABELS.items():
-        rows.append({'Category': 'Control', 'Code': str(code), 'Label': label,
-                     'Source': 'NCES IPEDS Institutional Characteristics (HD)'})
-    for code, label in ICLEVEL_LABELS.items():
-        rows.append({'Category': 'Level (ICLEVEL)', 'Code': str(code), 'Label': label,
-                     'Source': 'NCES IPEDS Institutional Characteristics (HD)'})
-    for code in sorted(CARNEGIE_LABELS.keys()):
-        rows.append({'Category': 'Carnegie Classification', 'Code': str(code),
-                     'Label': CARNEGIE_LABELS[code],
-                     'Source': '2021 Carnegie Basic Classification'})
+        rows.append({'Category': 'Award level', 'Term': label, 'Meaning': f'NCES award level code {code}.',
+                     'Source': 'NCES IPEDS Completions dictionary'})
     for code, desc in CAGR_FLAG_DEFINITIONS:
-        rows.append({'Category': 'CAGR Flag', 'Code': code, 'Label': desc,
-                     'Source': 'Tool calculation'})
-    # Labor field definitions — every source name comes from the vintage list.
+        rows.append({'Category': 'CAGR flag', 'Term': code, 'Meaning': desc, 'Source': 'Tool calculation'})
     oews = vintage.get('oews_label', '')
     proj = vintage.get('projections', '')
     edd = vintage.get('edd', '')
     census = vintage.get('census', '')
-    for label, desc, source in [
-        ('Median Annual Wage', '50th-percentile annual wage, national and by state. Combined across '
-         f'a program\'s linked occupations using {vintage.get("aggregation_label", "")}.', oews),
-        ('Total Employment', 'Employment in the linked occupations.', oews),
-        ('Projected 10-yr Growth % (BLS)', 'National projected % change in employment over the projection window.', proj),
-        ('Annual Openings (BLS national)', 'National average annual openings (growth + exits + transfers), '
-         'in whole jobs, summed across the occupations counted.', proj),
-        ('Typical Entry Education (BLS)', 'Education most workers need to enter the occupation.', proj),
-        ('Projected 10-yr Growth % (CA)', 'California projected % change in employment over the projection window.', edd),
-        ('Annual Openings (CA)', 'California total openings over the window ÷ years in the window, '
-         'in whole jobs, summed across the occupations counted.', edd),
-        ('Median Annual Wage (CA)', 'California median annual wage as published with the projections.', edd),
-        ('State Population', 'Total state population.', census),
-        ('State Population 18–24', 'State 18-to-24 age cohort.', census),
-        ("State Adults 25+ w/ Bachelor's+", "Share of the 25+ population with a bachelor's degree or higher.", census),
+    for term, meaning, source in [
+        ('Median annual wage', 'The wage half of workers earn more than, national and by state. Combined '
+         f'across a program\'s linked occupations using {vintage.get("aggregation_label", "")}.', oews),
+        ('Employment', 'People employed in the linked occupations.', oews),
+        ('Projected 10-yr growth (U.S.)', 'Projected change in U.S. employment over the projection window.', proj),
+        ('Annual openings (U.S.)', 'Average yearly openings from growth plus people leaving the occupation, '
+         'in whole jobs, added up across the occupations counted.', proj),
+        ('Typical entry education', 'Education most workers need to enter the occupation.', proj),
+        ('Projected 10-yr growth (California)', 'Projected change in California employment over the window.', edd),
+        ('Annual openings (California)', 'California openings over the window divided by the years in it, '
+         'in whole jobs, added up across the occupations counted.', edd),
+        ('Median annual wage (CA EDD)', 'California median annual wage as published with the projections.', edd),
+        ('State population', 'Total and age 18–24 population; share of adults 25+ with a bachelor\'s degree '
+         'or higher. In the Excel workbook.', census),
     ]:
-        rows.append({'Category': 'Labor Field', 'Code': label, 'Label': desc, 'Source': source})
-    st.dataframe(pd.DataFrame(rows), hide_index=True, use_container_width=True)
+        rows.append({'Category': 'Labor', 'Term': term, 'Meaning': meaning, 'Source': source})
+    for code, label in CONTROL_LABELS.items():
+        rows.append({'Category': 'Institution control', 'Term': label, 'Meaning': f'NCES control code {code}.',
+                     'Source': 'NCES IPEDS Institutional Characteristics'})
+    for code, label in ICLEVEL_LABELS.items():
+        rows.append({'Category': 'Institution level', 'Term': label, 'Meaning': f'NCES level code {code}.',
+                     'Source': 'NCES IPEDS Institutional Characteristics'})
+    if varlist_df is not None and not varlist_df.empty:
+        for _, r in varlist_df.iterrows():
+            rows.append({'Category': 'IPEDS variable', 'Term': str(r.get('varName') or ''),
+                         'Meaning': str(r.get('varTitle') or ''),
+                         'Source': 'NCES IPEDS Completions dictionary'})
+    return pd.DataFrame(rows)
 
 
-def _render_disclosure_tab(vintage: dict, saturation_caveat: str = '') -> None:
-    st.markdown('**Source vintages**')
-    st.dataframe(
+def render_notes_tab(dataset: dict) -> None:
+    vintage = dataset['vintage']
+    how_to_read([
+        'Completions, wages and projections come from different years. Read each as a level; '
+        'do not compare year-to-year movement across them.',
+        'A program is linked to occupations through the NCES crosswalk, which is many-to-many: '
+        'one program feeds several occupations and one occupation draws from several programs. '
+        'The crosswalk publishes no weights.',
+        'Job openings are added up across the linked occupations you count. They are openings '
+        'in those occupations for everyone, not only this program\'s graduates.',
+        'Completions count awards by the institutions selected; openings count jobs located in '
+        'the geography. Graduates move, so the two are not a closed system.',
+        'Counts below 3 are suppressed by NCES and stay blank.',
+    ])
+    with st.expander('Completions compared with openings: full caveat'):
+        st.write(dataset.get('saturation_caveat', ''))
+
+    st.subheader('Sources')
+    show_table(
         pd.DataFrame([
             ('IPEDS Completions', vintage.get('completions', '')),
             ('BLS OEWS (wages, employment)', vintage.get('oews', '')),
-            ('BLS Projections (national growth, openings)', vintage.get('projections', '')),
+            ('BLS Projections (U.S. growth, openings)', vintage.get('projections', '')),
             ('CA EDD (California growth, openings)', vintage.get('edd', '')),
             ('Census ACS (state population)', vintage.get('census', '')),
             ('CIP-SOC crosswalk', vintage.get('crosswalk', '')),
             ('Wages and growth combined across occupations by', vintage.get('aggregation_label', '')),
             ('Releases last compared with publishers', vintage.get('checked', '') or 'Not recorded'),
-        ], columns=['Source', 'Vintage']),
-        hide_index=True, use_container_width=True,
+        ], columns=['Source', 'Release']),
+        pin=1,
     )
-    st.markdown('**Source note (paste into any report citing this data)**')
+    st.markdown('**Source note** (paste into any report that cites these figures)')
     st.info(vintage.get('disclosure', ''))
-    if saturation_caveat:
-        st.markdown('**Saturation ratio caveat**')
-        st.warning(saturation_caveat, icon='⚠️')
+
+    st.subheader('Definitions')
+    show_table(definitions_frame(dataset['completions']['varlist_df'], vintage), pin=2)
 
 
 # ---------------------------------------------------------------------------
-# Main rendering
+# Results
 # ---------------------------------------------------------------------------
 
-def render_results(selections: dict, v1_data: dict) -> None:
-    metadata = v1_data['metadata']
-    cip_titles = v1_data['cip_titles']
-    ca_dict = v1_data['ca']
-    unitids, label = _resolve_unitids_from_ui(selections, metadata, ca_dict=ca_dict)
-    if not unitids:
-        st.warning('No institutions match the current selection.')
+def scope_text(selections: dict, maps: dict) -> str:
+    """One plain line saying what the report covers."""
+    mode = selections['mode']
+    if mode == 'state':
+        where = ', '.join(reports_summary.state_name(s) for s in selections['states'])
+    elif mode == 'national':
+        where = 'All U.S. institutions'
+    elif mode == 'name':
+        where = f'Institutions named "{selections["name_query"]}"'
+    elif mode == 'unitids':
+        where = 'Picked institutions'
+    else:
+        where = 'Saved institution list'
+    cips = selections.get('cip_codes') or []
+    if not cips:
+        programs = 'all programs'
+    elif len(cips) <= 3:
+        programs = '; '.join(maps['cip_by_code'].get(c, c) for c in cips)
+    else:
+        programs = f'{len(cips)} programs'
+    levels = selections.get('award_levels') or []
+    if not levels:
+        level_text = 'all award levels'
+    elif len(levels) <= 3:
+        level_text = '; '.join(AWLEVEL_LABELS.get(c, str(c)) for c in levels)
+    else:
+        level_text = f'{len(levels)} award levels'
+    return f'{where} · {programs} · {level_text}'
+
+
+def render_results(selections: dict, maps: dict) -> None:
+    key = _selection_key(selections)
+    if selections['mode'] == 'national' and not selections['cip_codes']:
+        st.warning(
+            'All U.S. institutions with no program chosen is a very large report and takes '
+            'several minutes. Choose one or more programs in the sidebar to narrow it.'
+        )
+    with st.spinner('Building the report…'):
+        dataset = cached_dataset(key)
+    if dataset is None:
+        st.warning('No institutions match these filters.')
         return
 
-    states = selections['states']
-    primary_state = states[0].upper() if len(states) == 1 else 'US'
-
-    # Guard: a national query with no CIP filter pulls every institution with
-    # any completion (~6,000) and every program — slow and rarely intended.
-    if (selections['selection_mode'] == 'All institutions nationally'
-            and not selections['cip_codes']):
-        st.warning(
-            'You picked **All institutions nationally** with **no CIP filter**. '
-            'That pulls every institution with any completion (~6,000) across '
-            'every program — the report will be large and slow to build. '
-            'Add one or more CIP codes in the sidebar to scope it down.',
-            icon='⚠️',
-        )
-
-    # Pre-loaded data (cached) → fast repeat queries. The IPEDS data and the
-    # labor sources are read once per session, not per Generate click.
-    labor_layer = cached_load_labor_layer(primary_state, selections['aggregation_mode'])
-
-    with st.spinner('Building the report…'):
-        dataset = reports_combine.build_combined_dataset(
-            unitids=unitids,
-            cip_codes=selections['cip_codes'] or None,
-            award_levels=selections['award_levels'] or None,
-            states=states if states else None,
-            include_residual=selections['include_residual'],
-            aggregation_mode=selections['aggregation_mode'],
-            project_root=PROJECT_ROOT,
-            label=label,
-            quiet=True,
-            v1_data=v1_data,
-            labor_layer=labor_layer,
-            soc_include=selections.get('soc_include'),
-        )
-
-    st.caption(
-        f'Selection: **{len(unitids):,} institutions**  ·  '
-        f'Primary geography: **{primary_state}**  ·  '
-        f'Wages combined by: **{LABOR_MODE_OPTIONS[selections["aggregation_mode"]][0]}**'
+    n_programs, n_institutions = reports_summary.programs_found(dataset)
+    st.markdown(
+        f"<h2 style='margin-bottom: 0;'>{n_programs:,} program{'' if n_programs == 1 else 's'} found "
+        f"<span style='color: {APU_GRAY}; font-weight: 400;'>at {n_institutions:,} "
+        f"institution{'' if n_institutions == 1 else 's'}</span></h2>",
+        unsafe_allow_html=True,
     )
+    st.caption(scope_text(selections, maps))
 
-    with st.spinner('Writing Excel workbook…'):
-        out_path = reports_writer.write_combined_workbook(dataset, REPORTS_DIR)
-    st.download_button(
-        label=f'⬇ Download Combined Excel  ({out_path.name})',
-        data=out_path.read_bytes(),
-        file_name=out_path.name,
+    with st.spinner('Preparing the Excel workbook…'):
+        file_name, data = cached_workbook(key)
+    left, right = st.columns([1, 2])
+    left.download_button(
+        'Download Excel workbook', data=data, file_name=file_name,
         mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-        use_container_width=True,
+        width='stretch', key='w_download_xlsx',
     )
-    st.caption('Use the download button above to save the workbook to your computer.')
+    right.caption('To share this report, copy the page address. It carries your filters.')
 
-    completions = dataset['completions']
-    labor_long = dataset.get('labor_long', pd.DataFrame())
-    labor_filtered = dataset.get('labor_aggregated_filtered', labor_long)
-    unmatched_filtered = dataset.get('unmatched_filtered', [])
-    saturation = dataset.get('saturation', pd.DataFrame())
-    saturation_caveat = dataset.get('saturation_caveat', '')
-    vintage = dataset['vintage']
-    occupation_detail = dataset.get('occupation_detail', pd.DataFrame())
-    years_cfg = completions['years_cfg']
-    start_year = years_cfg['cagr_start_year']
-    end_year = years_cfg['cagr_end_year']
-    n_selected = len(unitids)
-
-    tabs = st.tabs([
-        'Institutions',
-        'CAGR by Institution',
-        'Market View',
-        'Labor View',
-        'Wage Detail',
-        'Growth & Openings',
-        'Saturation',
-        'Unmatched CIPs',
-        'Definitions',
-        'Disclosure',
-    ])
+    tabs = st.tabs(TAB_NAMES)
     with tabs[0]:
-        st.subheader('Institutions with completions in your filtered programs')
-        _render_institutions_tab(completions['institutions_view'], n_selected)
+        render_summary_tab(dataset)
     with tabs[1]:
-        st.subheader('CAGR by institution × CIP × award level')
-        _render_cagr_tab(completions['cagr_df'], start_year, end_year)
+        render_institutions_tab(dataset)
     with tabs[2]:
-        st.subheader('Market view — selected institutions vs. national')
-        market_view_long = dataset.get(
-            'market_view_long_augmented', completions['market_view_long'],
-        )
-        _render_market_view_tab(market_view_long, start_year, end_year)
+        render_market_tab(dataset)
     with tabs[3]:
-        st.subheader('Labor view — long format, filtered to your CIPs')
-        _render_labor_long_tab(labor_long, primary_state, vintage)
+        render_labor_tab(dataset, selections)
     with tabs[4]:
-        st.subheader('Wage detail — per CIP × state')
-        _render_wage_detail_tab(labor_filtered, vintage)
-    with tabs[5]:
-        st.subheader('Growth & openings — BLS national vs CA EDD')
-        _render_growth_openings_tab(labor_filtered, occupation_detail, vintage)
-    with tabs[6]:
-        st.subheader('Saturation — completions vs. labor openings')
-        _render_saturation_tab(saturation, saturation_caveat)
-    with tabs[7]:
-        st.subheader('Unmatched CIPs')
-        _render_unmatched_tab(unmatched_filtered, cip_titles, selections['cip_codes'])
-    with tabs[8]:
-        st.subheader('Definitions')
-        _render_definitions_tab(completions['varlist_df'], vintage)
-    with tabs[9]:
-        st.subheader('Sources & method')
-        _render_disclosure_tab(vintage, saturation_caveat)
+        render_notes_tab(dataset)
 
 
 # ---------------------------------------------------------------------------
@@ -919,22 +1050,33 @@ def main() -> None:
     st.markdown(
         f"<h1 style='color: {APU_BRICK_RED}; margin-bottom: 0;'>"
         "IPEDS Completions + Labor Market</h1>"
-        "<p style='color: #77787B; margin-top: 0.25rem;'>"
+        f"<p style='color: {APU_GRAY}; margin-top: 0.25rem;'>"
         "Azusa Pacific University · Strategic Planning</p>",
         unsafe_allow_html=True,
     )
 
-    with st.spinner('Loading IPEDS data (one-time per session, ~10 seconds)…'):
+    # Both data sets are read here, once, so the first report is as fast as the rest.
+    with st.spinner('Loading completions, wage and projection data (about 20 seconds, first visit only)…'):
         v1_data = cached_load_v1_data()
+        cached_load_labor_sources()
+        maps = cached_option_maps()
 
-    selections = render_sidebar(v1_data)
-    if selections is None:
+    init_state_from_link(maps, v1_data['cip_cfg'])
+    selections, generate = render_sidebar(v1_data, maps)
+
+    if generate or st.session_state.pop('_run_on_load', False):
+        st.session_state['applied'] = selections
+    applied = st.session_state.get('applied')
+    if applied is None:
         st.info(
-            'Pick institutions and program filters in the sidebar, then click '
-            '**Generate Combined Report**.'
+            'Choose institutions and programs in the sidebar, then press **Generate report**. '
+            'Tip: pick one state and one program to start.'
         )
         return
-    render_results(selections, v1_data)
+    write_link(applied)
+    if applied != selections:
+        st.info('The filters have changed since this report was built. Press **Generate report** to update it.')
+    render_results(applied, maps)
 
 
 if __name__ == '__main__':

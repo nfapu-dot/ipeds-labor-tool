@@ -256,14 +256,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     award_levels = list(args.awlevel) if args.awlevel else None
     states = [primary_state] if primary_state else None
 
-    labor_states = ['US'] + ([primary_state] if primary_state else [])
-    labor_layer = reports_combine.build_labor_layer(
-        project_root=project_root,
-        states=labor_states,
-        aggregation_mode=args.labor_mode,
-    )
+    labor_sources = reports_combine.load_labor_sources(project_root)
     soc_include = resolve_soc_include(
-        labor_layer['crosswalk'], cip_codes, args.soc, args.exclude_soc,
+        labor_sources['crosswalk'], cip_codes, args.soc, args.exclude_soc,
     )
     if soc_include is not None:
         console.print(f'[cyan]occupations counted toward openings[/] {soc_include or "none"}')
@@ -278,7 +273,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         project_root=project_root,
         label=label,
         quiet=quiet,
-        labor_layer=labor_layer,
+        labor_sources=labor_sources,
         soc_include=soc_include,
     )
 

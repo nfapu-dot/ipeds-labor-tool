@@ -332,27 +332,13 @@ def build_completions_layer(
     }
 
 
-def build_labor_layer(
-    *,
-    project_root: Path,
-    states: Optional[List[str]] = None,
-    aggregation_mode: str = labor_aggregator.MODE_WEIGHTED,
-) -> dict:
+def load_labor_sources(project_root: Path) -> dict:
     """
-    Load all four labor sources and run the labor aggregator.
+    Read the four labor sources and the crosswalk — the slow, selection-free
+    part of the labor pipeline. The web app does this once at startup; every
+    report after that only aggregates the programs asked for.
 
-    `states` filters the aggregator output. None = US only (matches the
-    "national" default for the combined view). To get a per-state slice
-    pass e.g. ['US', 'CA'].
-
-    Each source is the newest file in its folder (see the loaders). Returns a
-    dict with the raw loaded frames, the aggregated frame, the per-occupation
-    frame (for drilldown), and the vintage dict.
-
-    `aggregation_mode='flat'` asks for no combining. The per-occupation frame
-    is always returned, so for the one-row-per-program frame flat falls back to
-    the employment-weighted rollup; otherwise the join to completions would
-    repeat every program once per occupation.
+    Each source is the newest file in its folder (see the loaders).
     """
     raw_labor = project_root / 'data' / 'raw_labor'
     dict_dir = project_root / 'data' / 'dictionary'
@@ -363,72 +349,94 @@ def build_labor_layer(
         & (cw_sentinels['SOCCode'] != core_crosswalk.SENTINEL_SOC)
     ].reset_index(drop=True)
 
-    oews_df = oews_loader.load_oews(oews_loader.OEWSPaths.from_dir(raw_labor))
-    proj_df = projections_loader.load_projections(
-        projections_loader.latest_projections_path(raw_labor / 'projections'),
-    )
-    edd_df = edd_loader.load_edd(edd_loader.latest_edd_path(raw_labor / 'edd'))
-    cens_df = census_loader.load_census(cache_dir=raw_labor / 'census')
+    return {
+        'project_root': project_root,
+        'crosswalk': cw,
+        'crosswalk_with_sentinels': cw_sentinels,
+        'oews': oews_loader.load_oews(oews_loader.OEWSPaths.from_dir(raw_labor)),
+        'projections': projections_loader.load_projections(
+            projections_loader.latest_projections_path(raw_labor / 'projections'),
+        ),
+        'edd': edd_loader.load_edd(edd_loader.latest_edd_path(raw_labor / 'edd')),
+        'census': census_loader.load_census(cache_dir=raw_labor / 'census'),
+        'unmatched_cips': labor_aggregator.unmatched_cips_in_crosswalk(cw_sentinels),
+    }
+
+
+def aggregate_labor(
+    sources: dict,
+    *,
+    states: Optional[List[str]] = None,
+    aggregation_mode: str = labor_aggregator.MODE_WEIGHTED,
+    cip_codes: Optional[List[str]] = None,
+    soc_include: Optional[List[str]] = None,
+) -> dict:
+    """
+    Run the labor aggregator on already-loaded sources.
+
+    cip_codes   — aggregate only these programs (None = every program in the
+                  crosswalk, which takes much longer).
+    soc_include — count only these occupations (None = every linked one).
+
+    `aggregation_mode='flat'` asks for no combining. The per-occupation frame
+    is always returned, so for the one-row-per-program frame flat falls back to
+    the employment-weighted rollup; otherwise the join to completions would
+    repeat every program once per occupation.
+    """
+    cw_all = sources['crosswalk']
+    cw = cw_all
+    if cip_codes:
+        cw = cw[cw['CIPCODE'].isin({str(c).strip() for c in cip_codes})]
+    cw_counted = cw
+    if soc_include is not None:
+        cw_counted = cw[cw['SOCCode'].isin({str(c).strip() for c in soc_include})]
 
     rollup_mode = (
         labor_aggregator.MODE_WEIGHTED
         if aggregation_mode == labor_aggregator.MODE_FLAT else aggregation_mode
     )
+    frames = (sources['oews'], sources['projections'], sources['edd'], sources['census'])
     aggregated, vintage = labor_aggregator.aggregate_cip_labor(
-        cw, oews_df, proj_df, edd_df, cens_df,
-        mode=rollup_mode,
-        states=states,
-        project_root=project_root,
+        cw_counted, *frames, mode=rollup_mode, states=states,
+        project_root=sources.get('project_root'),
     )
+    # The per-occupation frame keeps every linked occupation, counted or not.
     flat, _ = labor_aggregator.aggregate_cip_labor(
-        cw, oews_df, proj_df, edd_df, cens_df,
-        mode=labor_aggregator.MODE_FLAT,
-        states=states,
+        cw, *frames, mode=labor_aggregator.MODE_FLAT, states=states,
     )
-    unmatched = labor_aggregator.unmatched_cips_in_crosswalk(cw_sentinels)
-
     return {
-        'crosswalk': cw,
-        'crosswalk_with_sentinels': cw_sentinels,
-        'oews': oews_df,
-        'projections': proj_df,
-        'edd': edd_df,
-        'census': cens_df,
+        **{k: sources[k] for k in ('crosswalk', 'crosswalk_with_sentinels', 'oews',
+                                   'projections', 'edd', 'census', 'unmatched_cips')},
         'aggregated': aggregated,
         'flat': flat,
-        'unmatched_cips': unmatched,
         'vintage': vintage,
         'aggregation_mode': rollup_mode,
         'states': list(states) if states else None,
     }
 
 
-def reaggregate_for_occupations(
-    labor: dict,
+def build_labor_layer(
     *,
-    cip_codes: Optional[List[str]],
-    soc_include: List[str],
-) -> pd.DataFrame:
+    project_root: Path,
+    states: Optional[List[str]] = None,
+    aggregation_mode: str = labor_aggregator.MODE_WEIGHTED,
+    cip_codes: Optional[List[str]] = None,
+    soc_include: Optional[List[str]] = None,
+) -> dict:
     """
-    Re-run the per-program rollup counting only the chosen occupations.
+    Load all four labor sources and run the labor aggregator.
 
-    Used when the user narrows which linked occupations count. Returns the
-    same shape as labor['aggregated'], limited to cip_codes (all CIPs when
-    None). A program with none of its occupations counted has no row.
+    `states` filters the aggregator output. None = US only. To get a per-state
+    slice pass e.g. ['US', 'CA'].
+
+    Returns a dict with the raw loaded frames, the aggregated frame, the
+    per-occupation frame (for drilldown), and the vintage dict.
     """
-    cw = labor['crosswalk']
-    keep = cw['SOCCode'].isin({str(s).strip() for s in soc_include})
-    if cip_codes:
-        keep &= cw['CIPCODE'].isin({str(c).strip() for c in cip_codes})
-    cw_sel = cw[keep]
-    if cw_sel.empty:
-        return labor['aggregated'].iloc[0:0].copy()
-    aggregated, _ = labor_aggregator.aggregate_cip_labor(
-        cw_sel, labor['oews'], labor['projections'], labor['edd'], labor['census'],
-        mode=labor['aggregation_mode'],
-        states=labor.get('states'),
+    return aggregate_labor(
+        load_labor_sources(project_root),
+        states=states, aggregation_mode=aggregation_mode,
+        cip_codes=cip_codes, soc_include=soc_include,
     )
-    return aggregated
 
 
 def build_labor_long_view(
@@ -460,7 +468,7 @@ def build_labor_long_view(
         ])
 
     df = labor_aggregated.copy()
-    if cip_codes:
+    if cip_codes and 'CIPCODE' in df.columns:
         wanted = {str(c).strip() for c in cip_codes}
         df = df[df['CIPCODE'].isin(wanted)]
 
@@ -717,6 +725,10 @@ def build_per_cip_combined_view(
         return market_view_wide.copy()
 
     def _slice(state: str) -> pd.DataFrame:
+        # No linked occupations at all (e.g. a program the crosswalk does not
+        # link) leaves an empty frame with no columns.
+        if 'PRIM_STATE' not in labor_aggregated.columns:
+            return pd.DataFrame(columns=['CIPCODE'])
         sub = labor_aggregated[labor_aggregated['PRIM_STATE'] == state]
         cols = [
             'CIPCODE',
@@ -804,7 +816,7 @@ def build_combined_dataset(
     label: str = 'custom',
     quiet: bool = True,
     v1_data: Optional[dict] = None,
-    labor_layer: Optional[dict] = None,
+    labor_sources: Optional[dict] = None,
     soc_include: Optional[List[str]] = None,
 ) -> dict:
     """
@@ -824,12 +836,11 @@ def build_combined_dataset(
       soc_include   — SOC codes that count toward openings (and the wage /
                       growth rollup). None = every linked occupation counts.
 
-    Performance injection (both optional; used by the Streamlit app, ignored
-    by the CLI):
-      v1_data     — pre-loaded IPEDS data (see build_completions_layer).
-      labor_layer — pre-built labor layer (see build_labor_layer). MUST have
-                    been built for a `states` list covering this call's
-                    primary_state + US, and for the same aggregation_mode.
+    Performance injection (both optional; used by the Streamlit app):
+      v1_data       — pre-loaded IPEDS data (see build_completions_layer).
+      labor_sources — pre-loaded labor sources (see load_labor_sources). Only
+                      the programs in cip_codes are aggregated, so a report
+                      takes about a second once the sources are in memory.
 
     Returns a dict ready to hand to writer.write_combined_workbook.
     """
@@ -849,30 +860,20 @@ def build_combined_dataset(
         quiet=quiet,
         v1_data=v1_data,
     )
-    if labor_layer is not None:
-        labor = labor_layer
-    else:
-        labor = build_labor_layer(
-            project_root=project_root,
-            states=labor_states,
-            aggregation_mode=aggregation_mode,
-        )
-
-    wanted_cips = {str(c).strip() for c in cip_codes} if cip_codes else None
-
-    # Per-program labor rollup. When the user narrowed which occupations
-    # count, re-run the rollup with only those occupations.
     if soc_include is not None:
         soc_include = sorted({str(c).strip() for c in soc_include})
-        labor_aggregated_filtered = reaggregate_for_occupations(
-            labor, cip_codes=cip_codes, soc_include=soc_include,
-        )
-    else:
-        labor_aggregated_filtered = labor['aggregated']
-        if wanted_cips:
-            labor_aggregated_filtered = labor_aggregated_filtered[
-                labor_aggregated_filtered['CIPCODE'].isin(wanted_cips)
-            ].reset_index(drop=True)
+    if labor_sources is None:
+        labor_sources = load_labor_sources(project_root)
+    labor = aggregate_labor(
+        labor_sources,
+        states=labor_states,
+        aggregation_mode=aggregation_mode,
+        cip_codes=cip_codes,
+        soc_include=soc_include,
+    )
+
+    wanted_cips = {str(c).strip() for c in cip_codes} if cip_codes else None
+    labor_aggregated_filtered = labor['aggregated']
 
     combined_market_view = build_per_cip_combined_view(
         market_view_wide=completions['market_view_wide'],
@@ -898,12 +899,8 @@ def build_combined_dataset(
         soc_include=soc_include,
     )
 
-    # Per-occupation source rows, limited to the user's CIPs.
+    # Per-occupation source rows (already limited to the user's CIPs).
     labor_flat_filtered = labor['flat']
-    if wanted_cips:
-        labor_flat_filtered = labor_flat_filtered[
-            labor_flat_filtered['CIPCODE'].isin(wanted_cips)
-        ].reset_index(drop=True)
 
     # Unmatched CIPs filtered to user's CIPs (if any)
     unmatched_filtered = labor['unmatched_cips']

@@ -29,7 +29,12 @@ def test_tests_and_secrets_never_go_to_the_space() -> None:
 
 def test_app_needs_are_in_the_real_file_list() -> None:
     """Everything the running app reads must survive the exclusion rules."""
-    files = set(ds.files_to_deploy(ds.tracked_files()))
+    import subprocess
+    try:
+        tracked = ds.tracked_files()
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        return  # not a git checkout (a plain copy of the folder); nothing to compare
+    files = set(ds.files_to_deploy(tracked))
     for needed in ('src/app_v2.py', 'Dockerfile', 'requirements.txt', 'README.md',
                    'config/years.yaml', 'data/dictionary/varlist.xlsx',
                    'data/dictionary/cip_soc_crosswalk.xlsx', 'data/processed/manifest.json'):

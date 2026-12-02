@@ -1,7 +1,7 @@
-pandas>=2.0,<3.0  # pandas 3.0 breaks aggregator.py (.loc dtype coercion); matches v1
+pandas>=2.1,<3.0  # pandas 3.0 breaks aggregator.py (.loc dtype coercion)
 openpyxl>=3.1
 pyyaml>=6.0
 rich>=13.0
 rapidfuzz>=3.0
-streamlit>=1.32
+streamlit>=1.50  # app uses pills, pinned columns, width="stretch"
 matplotlib>=3.7
