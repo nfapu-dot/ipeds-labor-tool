@@ -42,6 +42,7 @@ EXCLUDE = (
     '.claude/*', 'CLAUDE.md', 'output/*', 'Claude outputs/*',
     'data/raw/c*_a.csv', 'data/raw/c*_a_rv.csv', 'data/raw_labor/oews/*.zip',
     'scripts/deploy_space.py', 'scripts/run_tests.py',
+    'Containerfile',   # APU platform image; the Space builds from Dockerfile
 )
 
 # Files that exist only on the Space and must be left alone.

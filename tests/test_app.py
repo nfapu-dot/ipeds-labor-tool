@@ -250,6 +250,23 @@ def test_phase4_tables_and_brief_download() -> None:
     assert len(downloads) == 2, 'workbook and brief'
 
 
+def test_workbook_folder_falls_back_when_the_disk_is_read_only() -> None:
+    """Some hosts run the app on a read-only file system; the workbook then goes to a temp folder."""
+    import importlib
+    import tempfile
+    from pathlib import Path
+    app = importlib.import_module('app_v2')
+    with tempfile.TemporaryDirectory() as tmp:
+        ok = Path(tmp) / 'reports'
+        assert app.writable_reports_dir(ok) == ok and ok.is_dir()
+        blocked = Path(tmp) / 'a_file'
+        blocked.write_text('x')                      # a file where a folder is wanted: cannot be created
+        fallback = app.writable_reports_dir(blocked / 'reports')
+        assert fallback != blocked / 'reports' and fallback.is_dir()
+    source = (SRC / 'app_v2.py').read_text()
+    assert "os.environ.get('IPEDS_REPORTS_DIR')" in source
+
+
 def test_program_with_no_occupation_link_says_so() -> None:
     at = _fresh(mode='state', st='CA', cip='01.0508')
     assert not at.exception

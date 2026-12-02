@@ -15,7 +15,9 @@ Every source year shown on screen comes from the vintage list
 from __future__ import annotations
 
 import json
+import os
 import sys
+import tempfile
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -63,7 +65,21 @@ YEARS_YAML = PROJECT_ROOT / 'config' / 'years.yaml'
 CIP_FILTER_YAML = PROJECT_ROOT / 'config' / 'cip_filter.yaml'
 DATA_RAW = PROJECT_ROOT / 'data' / 'raw'
 DATA_DICT = PROJECT_ROOT / 'data' / 'dictionary'
-REPORTS_DIR = PROJECT_ROOT / 'output' / 'reports'
+# Where the workbook is written before it is served. A host with a read-only
+# file system sets IPEDS_REPORTS_DIR to a writable folder.
+REPORTS_DIR = Path(os.environ.get('IPEDS_REPORTS_DIR') or PROJECT_ROOT / 'output' / 'reports')
+
+
+def writable_reports_dir(preferred: Path = REPORTS_DIR) -> Path:
+    """The preferred folder when it can be written to, otherwise a temporary one."""
+    try:
+        preferred.mkdir(parents=True, exist_ok=True)
+        probe = preferred / '.write_test'
+        probe.write_text('')
+        probe.unlink()
+        return preferred
+    except OSError:
+        return Path(tempfile.mkdtemp(prefix='ipeds_reports_'))
 
 TAB_NAMES = ['Summary', 'Institutions', 'Market', 'Labor', 'Notes']
 
@@ -223,7 +239,7 @@ def cached_brief(selection_key: str, scope: str) -> bytes:
 def cached_workbook(selection_key: str) -> Tuple[str, bytes]:
     """The Excel workbook for one set of filters: (file name, bytes)."""
     dataset = cached_dataset(selection_key)
-    out_path = reports_writer.write_combined_workbook(dataset, REPORTS_DIR)
+    out_path = reports_writer.write_combined_workbook(dataset, writable_reports_dir())
     data = out_path.read_bytes()
     try:
         out_path.unlink()   # served from memory; nothing needs to stay on disk
