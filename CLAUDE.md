@@ -34,6 +34,11 @@ history is under `docs/`.
   `tests/test_vintages.py` fails if you do.
 - **Openings are summed, in whole jobs.** BLS thousands are converted once, in
   `src/labor/aggregator.py`. Do not multiply by 1000 anywhere else.
+- **Each geography is weighted by its own employment.** When a program's occupations are
+  blended, U.S. wage and growth use each occupation's U.S. employment; a state's wage (and
+  California's projected growth) use the state's employment in each occupation. Owner's
+  decision, 2 December 2026. `labor/aggregator.py` `_own_geography_weights`;
+  `tests/test_aggregator.py` pins it.
 - **No version or process language** ("v2", "Phase", "legacy") in the app, the workbook or the
   brief. `tests/test_clean_language.py` checks.
 - **Tests:** `python3 scripts/run_tests.py`. Tests are plain scripts; pytest is not installed.

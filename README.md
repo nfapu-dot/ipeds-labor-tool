@@ -129,7 +129,11 @@ graduates. Remove an occupation when few of its hires come from the program (col
 for a clinical degree, for example).
 
 **Wages and growth are blended.** Across the counted occupations, weighted by employment by
-default. With one occupation counted, they are that occupation's own figures.
+default. Each geography uses its own mix of jobs: U.S. figures are weighted by each
+occupation's U.S. employment, and a state's wage (and California's projected growth) by the
+state's employment in each occupation. Where a state publishes no employment for an
+occupation, that occupation's U.S. employment, scaled to the state's size, stands in. With
+one occupation counted, the figures are that occupation's own.
 
 **Award levels use NCES's labels.** Doctor's degrees come in three kinds: research/scholarship,
 professional practice, and other.

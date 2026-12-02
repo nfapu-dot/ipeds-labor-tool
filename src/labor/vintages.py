@@ -44,9 +44,18 @@ import pandas as pd
 CROSSWALK_LABEL = 'NCES CIP 2020 → SOC 2018'
 
 AGGREGATION_LABELS = {
-    'employment_weighted': 'an employment-weighted average',
+    'employment_weighted': ('an employment-weighted average (U.S. employment for U.S. figures, '
+                            "the state's employment for state figures)"),
     'median': 'the median',
     'flat': 'no combining (one row per occupation)',
+}
+
+# Said once, in the source note, where the method above needs a qualifier.
+WEIGHT_FALLBACK_NOTE = {
+    'employment_weighted': (
+        'Where a state publishes no employment for an occupation, its weight is its U.S. '
+        "employment scaled to the state's size. "
+    ),
 }
 
 # Written by scripts/check_freshness.py.
@@ -109,7 +118,8 @@ def build_disclosure(v: dict) -> str:
     text += (
         f"Wages and growth rates are combined across a program's linked occupations using "
         f"{v.get('aggregation_label', '')}; annual openings are summed across the linked "
-        'occupations counted. The CIP-SOC crosswalk is many-to-many with no published weights, '
+        'occupations counted. ' + WEIGHT_FALLBACK_NOTE.get(v.get('aggregation_mode', ''), '')
+        + 'The CIP-SOC crosswalk is many-to-many with no published weights, '
         'so other methods give different results. The sources cover different years; do not '
         'compare year-over-year change across them.'
     )

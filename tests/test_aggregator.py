@@ -254,6 +254,56 @@ def _run_all() -> int:
     return 0
 
 
+def test_state_figures_are_weighted_by_state_employment() -> None:
+    """
+    A state's blended wage follows the state's mix of jobs. Physical Therapy
+    (51.2308) links to two occupations whose shares differ between California
+    and the nation, so the two ways of weighting give different answers.
+    """
+    d = _data()
+    df, _ = _agg()
+    socs = ['25-1071', '29-1123']
+    oews = d['oews'][d['oews']['SOCCode'].isin(socs)]
+
+    def table(state):
+        return oews[oews['PRIM_STATE'] == state].set_index('SOCCode').loc[socs]
+
+    def blend(values, weights):
+        return float((values * weights).sum() / weights.sum())
+
+    ca_rows, us_rows = table('CA'), table('US')
+    ca = df[(df['CIPCODE'] == '51.2308') & (df['PRIM_STATE'] == 'CA')].iloc[0]
+    us = df[(df['CIPCODE'] == '51.2308') & (df['PRIM_STATE'] == 'US')].iloc[0]
+    by_state = blend(ca_rows['a_median'], ca_rows['tot_emp'])
+    by_nation = blend(ca_rows['a_median'], us_rows['tot_emp'])
+    assert abs(ca['wage_a_median'] - by_state) < 0.01, (ca['wage_a_median'], by_state)
+    assert abs(by_state - by_nation) > 1000, 'the case must tell the two methods apart'
+    # U.S. figures are weighted by U.S. employment, as before.
+    assert abs(us['wage_a_median'] - blend(us_rows['a_median'], us_rows['tot_emp'])) < 0.01
+    # California's projected growth (CA EDD) uses the same state weights.
+    growth = d['edd'].set_index('SOCCode').loc[socs, 'employment_change_pct']
+    assert abs(ca['ca_employment_change_pct'] - blend(growth, ca_rows['tot_emp'])) < 1e-9
+    # The national projection carried on the state row is still the national figure.
+    assert ca['bls_employment_change_pct'] == us['bls_employment_change_pct']
+
+
+def test_weight_for_an_occupation_the_state_does_not_publish() -> None:
+    w = aggregator._own_geography_weights
+    nat = np.array([1000.0, 500.0, 3000.0])
+    emp = np.array([100.0, np.nan, 300.0])
+    # U.S. rows: U.S. employment, untouched.
+    assert w('US', emp, nat) is nat
+    # Every occupation published: the state's own employment.
+    full = np.array([100.0, 40.0, 300.0])
+    assert w('CA', full, nat) is full
+    # One missing: its U.S. employment scaled by the state's size (400 / 4,000 = 0.1).
+    assert w('CA', emp, nat).tolist() == [100.0, 50.0, 300.0]
+    # A published zero is treated as not published.
+    assert w('CA', np.array([100.0, 0.0, 300.0]), nat).tolist() == [100.0, 50.0, 300.0]
+    # Nothing published for the state: U.S. weights as they are.
+    assert w('WY', np.array([np.nan, np.nan, np.nan]), nat) is nat
+
+
 def test_fast_rollup_matches_the_group_by_group_definition() -> None:
     """
     `_aggregate_all_groups` exists for speed; `_aggregate_group` is the

@@ -70,7 +70,10 @@ linked occupation, so the program-level figure is the SUM of the occupations'
 openings, in whole jobs. (BLS publishes openings in thousands; they are
 converted to counts once, in _build_long_frame, and are counts everywhere
 downstream.) Wages and growth rates are rates, so they are combined by the
-selected mode.
+selected mode. In the employment-weighted mode each geography's own figures
+are weighted by that geography's employment in each occupation: U.S. figures
+by U.S. employment, a state's wages (and California's state projections) by
+the state's employment. See _own_geography_weights for the one fallback.
 
 The vintage dict is built by labor.vintages.build_vintages — see that module
 for its keys.
@@ -254,6 +257,38 @@ def _build_flat(long_df: pd.DataFrame) -> pd.DataFrame:
 # Stage 2b: aggregated modes (median / employment_weighted) per (CIP, state)
 # ---------------------------------------------------------------------------
 
+US = 'US'
+
+
+def _own_geography_weights(prim_state, employment: np.ndarray, national: np.ndarray) -> np.ndarray:
+    """
+    The weight of each occupation when a geography's OWN figures (its wages,
+    and for California its state projections) are combined.
+
+    U.S. rows: each occupation's U.S. employment — `national`, unchanged.
+    State rows: the state's employment in each occupation, so the blend follows
+    the state's mix of jobs and not the nation's. Where the state publishes no
+    employment for an occupation (suppressed or zero), that occupation's U.S.
+    employment is scaled to the state's size — by the ratio of state to U.S.
+    employment across the group's other occupations — so it sits on the same
+    scale as the rest. If the state publishes employment for none of them, the
+    U.S. weights are used as they are.
+
+    `employment` is the group's own `tot_emp`; `national` is U.S. employment
+    for the same occupations (0 where unknown). Both are float arrays.
+    """
+    if prim_state == US:
+        return national
+    have = ~np.isnan(employment) & (employment > 0)
+    if not have.any():
+        return national
+    if have.all():
+        return employment
+    us_total = national[have].sum()
+    scale = (employment[have].sum() / us_total) if us_total > 0 else 0.0
+    return np.where(have, employment, national * scale)
+
+
 def _aggregate_group(
     group: pd.DataFrame,
     *,
@@ -266,7 +301,9 @@ def _aggregate_group(
     Reduce a group of SOC rows (one CIP × one state) to a single row.
 
     weight_lookup is a Series indexed by SOCCode giving national tot_emp.
-    Used by employment_weighted mode as actual weights; median mode ignores it.
+    In employment_weighted mode it weights U.S. figures; a state's own figures
+    are weighted by the state's employment (see _own_geography_weights).
+    Median mode ignores weights.
 
     cipcode and prim_state are passed explicitly (rather than read from the
     group dataframe) because the calling loop iterates the groupby keys
@@ -290,8 +327,21 @@ def _aggregate_group(
         result['linked_socs'] = ','.join(socs[:20]) + f',...({len(socs)-20} more)'
     result['crosswalk_status'] = 'matched'
 
-    # Weights for each SOC (from national OEWS). Missing SOC → weight 0.
+    # U.S. employment of each occupation (missing → 0): the weight for U.S.
+    # figures, including the national projections carried on state rows.
     weights = group['SOCCode'].map(weight_lookup).fillna(0.0)
+    # The weight for this geography's own figures (state wages, CA EDD).
+    if 'tot_emp' in group.columns:
+        own_weights = pd.Series(
+            _own_geography_weights(
+                prim_state,
+                group['tot_emp'].to_numpy(dtype=float, na_value=np.nan),
+                weights.to_numpy(dtype=float, na_value=np.nan),
+            ),
+            index=group.index,
+        )
+    else:
+        own_weights = weights
 
     # Suppression counts
     if 'tot_emp' in group.columns:
@@ -311,7 +361,7 @@ def _aggregate_group(
         if mode == MODE_MEDIAN:
             result[f'wage_{m}'] = _unweighted_median(group[col])
         else:  # employment_weighted
-            result[f'wage_{m}'] = _weighted_mean(group[col], weights)
+            result[f'wage_{m}'] = _weighted_mean(group[col], own_weights)
     result['n_suppressed_wage'] = wage_suppression
 
     # BLS Projections (national values — same across states; aggregate within CIP)
@@ -338,7 +388,7 @@ def _aggregate_group(
         if mode == MODE_MEDIAN:
             result[col] = _unweighted_median(group[col])
         else:
-            result[col] = _weighted_mean(group[col], weights)
+            result[col] = _weighted_mean(group[col], own_weights)
 
     # Census (constant within state — pick first row's values)
     for col in ('state_pop_total', 'state_pop_18_24', 'state_bachelors_or_higher_pct'):
@@ -433,6 +483,9 @@ def _aggregate_all_groups(
             result['linked_socs'] = ','.join(socs[:20]) + f',...({len(socs)-20} more)'
         result['crosswalk_status'] = 'matched'
         weights = weights_all[a:b]
+        own_weights = (
+            _own_geography_weights(prim_state, emp_all[a:b], weights) if has_emp else weights
+        )
 
         if has_emp:
             emp = emp_all[a:b]
@@ -450,7 +503,7 @@ def _aggregate_all_groups(
                 continue
             values = oews[m][a:b]
             wage_suppression += int(np.isnan(values).sum())
-            result[f'wage_{m}'] = combine(values, weights)
+            result[f'wage_{m}'] = combine(values, own_weights)
         result['n_suppressed_wage'] = wage_suppression
 
         for m in _PROJ_METRICS:
@@ -459,7 +512,7 @@ def _aggregate_all_groups(
         is_ca = (prim_state == 'CA')
         for m in _EDD_METRICS:
             col = edd_names[m]
-            result[col] = combine(edd[m][a:b], weights) if (is_ca and m in edd) else nan
+            result[col] = combine(edd[m][a:b], own_weights) if (is_ca and m in edd) else nan
 
         for col in census_cols:
             if col in census:
