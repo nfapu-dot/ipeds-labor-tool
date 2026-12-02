@@ -15,6 +15,7 @@ Every source year shown on screen comes from the vintage list
 from __future__ import annotations
 
 import datetime
+import inspect
 import json
 import os
 import shutil
@@ -41,6 +42,14 @@ STYLER_ROW_THRESHOLD = int(os.environ.get('IPEDS_LONG_TABLE_ROWS') or 2000)
 # program chosen is always over the line, because its Market table covers
 # every program in the country.)
 WORKBOOK_ON_REQUEST_ROWS = int(os.environ.get('IPEDS_WORKBOOK_ON_REQUEST_ROWS') or 5000)
+
+# How to ask for a full-width chart. Streamlit renamed the option: newer
+# releases take width='stretch' and warn that the old name will be removed;
+# the oldest release this app supports only knows the old name.
+CHART_FULL_WIDTH = (
+    {'width': 'stretch'} if 'width' in inspect.signature(st.altair_chart).parameters
+    else {'use_container_width': True}
+)
 
 # The number formats used in every table.
 FMT_COUNT = '{:,.0f}'    # 1,647
@@ -765,7 +774,7 @@ def render_summary_tab(dataset: dict) -> None:
     with left:
         st.markdown(f'**Completions trend, {start}–{end}**')
         if trend['Selected Index'].notna().any() or trend['National Index'].notna().any():
-            st.altair_chart(trend_chart(trend, start), use_container_width=True)
+            st.altair_chart(trend_chart(trend, start), **CHART_FULL_WIDTH)
         else:
             st.info('No completions in the first year, so a trend line cannot be drawn.')
     with right:

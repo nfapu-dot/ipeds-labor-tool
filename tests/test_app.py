@@ -391,6 +391,20 @@ def test_brief_file_name_carries_the_report_label() -> None:
     assert app.brief_file_name('').startswith('Program_Brief_custom_')
 
 
+def test_chart_width_uses_the_option_this_streamlit_understands() -> None:
+    """Streamlit renamed the full-width option; the app must work before and after the old name goes."""
+    import inspect
+    import streamlit as st
+    app = _app_module()
+    known = inspect.signature(st.altair_chart).parameters
+    assert set(app.CHART_FULL_WIDTH) <= set(known), (app.CHART_FULL_WIDTH, list(known))
+    if 'width' in known:
+        assert app.CHART_FULL_WIDTH == {'width': 'stretch'}
+    source = (SRC / 'app_v2.py').read_text()
+    assert 'use_container_width=True' not in source
+    assert not _pt().exception and _pt().get('arrow_vega_lite_chart')
+
+
 def test_program_with_no_occupation_link_says_so() -> None:
     at = _fresh(mode='state', st='CA', cip='01.0508')
     assert not at.exception
