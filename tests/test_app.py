@@ -154,10 +154,35 @@ def test_labor_data_is_loaded_at_startup() -> None:
 def test_other_selection_modes_run() -> None:
     at = _fresh(mode='national', cip='51.2308', aw='18')
     assert at.tabs and [m.label for m in at.metric][3].endswith('U.S.')
-    at = _fresh(mode='name', q='Azusa Pacific', cip='51.2308')
-    assert at.tabs
     at = _fresh(mode='state', st='CA,NV', cip='51.2308')
     assert at.tabs and any('California, Nevada' in c for c in _captions(at))
+
+
+def test_five_ways_to_choose_institutions() -> None:
+    at = _fresh()
+    radio = [r for r in at.sidebar.radio if r.label == 'Which institutions'][0]
+    assert list(radio.options) == ['By state', 'Peer set', 'All U.S. institutions',
+                                   'Pick institutions', 'Saved list (institutions.csv)']
+    assert not [t for t in at.sidebar.text_input if 'name' in t.label.lower()]
+
+
+def test_pick_institutions_finds_any_school_by_name() -> None:
+    """The picker lists every institution, so a name search mode is not needed."""
+    at = _fresh(mode='unitids', ids='109785', cip='51.2308')
+    assert at.tabs
+    picker = [m for m in at.sidebar.multiselect if m.label == 'Institutions'][0]
+    assert len(picker.options) > 5000
+    assert any(o.startswith('Azusa Pacific University') for o in picker.value)
+    # One California institution, so California labor figures are used.
+    assert any(m.label == 'Median wage, California' for m in at.metric)
+
+
+def test_old_name_search_link_opens_safely() -> None:
+    at = _fresh(mode='name', q='Azusa Pacific', cip='51.2308')
+    assert not at.tabs, 'a retired link must not run a report on its own'
+    assert any('no longer offers' in i.value and 'Pick institutions' in i.value for i in at.info)
+    radio = [r for r in at.sidebar.radio if r.label == 'Which institutions'][0]
+    assert radio.value == 'By state'
 
 
 def test_peer_set_mode() -> None:

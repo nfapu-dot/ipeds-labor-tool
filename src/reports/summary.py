@@ -265,7 +265,6 @@ def drop_empty_rows(df: pd.DataFrame, value_cols: Iterable[str], zero_is_empty: 
 _PARAMS = (
     ('mode', 'mode', 'str'),
     ('states', 'st', 'strs'),
-    ('name_query', 'q', 'str'),
     ('unitids', 'ids', 'ints'),
     ('cip_codes', 'cip', 'strs'),
     ('award_levels', 'aw', 'ints'),

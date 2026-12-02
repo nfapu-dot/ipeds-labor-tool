@@ -75,7 +75,6 @@ MODES: Dict[str, str] = {
     'state': 'By state',
     'peers': 'Peer set',
     'national': 'All U.S. institutions',
-    'name': 'By institution name',
     'unitids': 'Pick institutions',
     'config': 'Saved list (institutions.csv)',
 }
@@ -245,7 +244,7 @@ def resolve_unitids(
 ) -> Tuple[List[int], str]:
     """Turn the institution filters into a UNITID list and a file-name label."""
     mode = selections.get('mode', 'state')
-    # Sector filter narrows state, national and name selections. A peer set
+    # Sector filter narrows state and national selections. A peer set
     # or hand-picked list is taken as given.
     metadata = reports_selection.apply_sector(metadata, selections.get('controls'))
     sector_ids = set(metadata['UNITID'].dropna().astype(int)) if selections.get('controls') else None
@@ -277,12 +276,6 @@ def resolve_unitids(
             return [], 'custom'
         df = metadata[metadata['STABBR'].isin(states)]
         return sorted(int(u) for u in df['UNITID'].dropna()), '_'.join(sorted(states))
-    if mode == 'name':
-        q = (selections.get('name_query') or '').strip().lower()
-        if not q:
-            return [], 'search'
-        mask = metadata['INSTNM'].astype(str).str.lower().str.contains(q, na=False, regex=False)
-        return sorted(int(u) for u in metadata[mask]['UNITID'].dropna()), 'search'
     if mode == 'unitids':
         return sorted(set(int(u) for u in selections.get('unitids') or [])), 'custom'
     if mode == 'config':
@@ -314,11 +307,20 @@ def init_state_from_link(maps: dict, cip_cfg: dict) -> None:
     ss = st.session_state
 
     mode = params.get('mode', 'state')
-    ss['w_mode'] = MODES.get(mode, MODES['state'])
+    # A link saved with a way of choosing institutions that is no longer
+    # offered opens on the default view with a note, and runs nothing.
+    retired_mode = mode not in MODES
+    if retired_mode:
+        mode = 'state'
+        ss['_link_note'] = (
+            'This link chose institutions in a way the tool no longer offers. '
+            'Choose institutions in the sidebar, then press **Generate report**. '
+            'To pick schools by name, use **Pick institutions**.'
+        )
+    ss['w_mode'] = MODES[mode]
     states = [s.upper() for s in params.get('states', [])]
     ss['w_states'] = [s for s in states if s in maps['states']] or (
         ['CA'] if ('CA' in maps['states'] and 'states' not in params) else [])
-    ss['w_name'] = params.get('name_query', '')
     ss['w_unitids'] = [maps['inst_by_id'][u] for u in params.get('unitids', []) if u in maps['inst_by_id']]
 
     cips = params.get('cip_codes', cip_cfg.get('cip_codes', []))
@@ -348,7 +350,7 @@ def init_state_from_link(maps: dict, cip_cfg: dict) -> None:
     ss['w_wage'] = WAGE_METHODS.get(wage, WAGE_METHODS[labor_aggregator.MODE_WEIGHTED])[0]
     ss['_link_soc'] = params.get('soc_include')   # applied when the occupation picker first appears
     # A link that names any filter runs its report straight away.
-    ss['_run_on_load'] = bool(params)
+    ss['_run_on_load'] = bool(params) and not retired_mode
 
 
 def write_link(selections: dict) -> None:
@@ -382,14 +384,11 @@ def render_sidebar(v1_data: dict, maps: dict) -> Tuple[dict, bool]:
     )
     mode = MODE_LABEL_TO_KEY[mode_label]
     states: List[str] = []
-    name_query = ''
     unitids: List[int] = []
     if mode == 'national':
         sb.caption('Every institution with a completion in the programs you choose below.')
     elif mode == 'state':
         states = sb.multiselect('State', options=maps['states'], key='w_states')
-    elif mode == 'name':
-        name_query = sb.text_input('Institution name contains', key='w_name')
     elif mode == 'unitids':
         picks = sb.multiselect(
             'Institutions', options=list(maps['inst'].keys()), key='w_unitids',
@@ -411,7 +410,7 @@ def render_sidebar(v1_data: dict, maps: dict) -> Tuple[dict, bool]:
             picks = sb.multiselect('Institutions in the set', options=members, key='w_peers')
             unitids = [maps['inst'][p] for p in picks]
     controls: List[int] = []
-    if mode in ('state', 'national', 'name'):
+    if mode in ('state', 'national'):
         sector_picks = sb.pills(
             'Sector', options=list(SECTORS.keys()), selection_mode='multi', key='w_sector',
             help='Limits the selected institutions. Leave empty for all sectors. '
@@ -486,7 +485,6 @@ def render_sidebar(v1_data: dict, maps: dict) -> Tuple[dict, bool]:
     selections = {
         'mode': mode,
         'states': sorted(states),
-        'name_query': name_query.strip(),
         'unitids': sorted(unitids),
         'cip_codes': sorted(cip_codes),
         'award_levels': award_levels,
@@ -1115,8 +1113,6 @@ def scope_text(selections: dict, maps: dict) -> str:
         where = preset['name'] if full else f"{len(selections.get('unitids') or [])} institutions from a peer set"
     elif mode == 'national':
         where = 'All U.S. institutions'
-    elif mode == 'name':
-        where = f'Institutions named "{selections["name_query"]}"'
     elif mode == 'unitids':
         where = 'Picked institutions'
     else:
@@ -1136,7 +1132,7 @@ def scope_text(selections: dict, maps: dict) -> str:
     else:
         level_text = f'{len(levels)} award levels'
     sectors = [CONTROL_LABELS[c] for c in selections.get('controls') or [] if c in CONTROL_LABELS]
-    if sectors and mode in ('state', 'national', 'name'):
+    if sectors and mode in ('state', 'national'):
         where += f" ({', '.join(sectors).lower()} only)"
     text = f'{where} · {programs} · {level_text}'
     if selections.get('second_majors'):
@@ -1233,10 +1229,10 @@ def main() -> None:
         st.session_state['applied'] = selections
     applied = st.session_state.get('applied')
     if applied is None:
-        st.info(
+        st.info(st.session_state.get('_link_note') or (
             'Choose institutions and programs in the sidebar, then press **Generate report**. '
             'Tip: pick one state and one program to start.'
-        )
+        ))
         return
     write_link(applied)
     if applied != selections:

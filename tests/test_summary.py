@@ -114,7 +114,7 @@ def test_drop_empty_rows() -> None:
 
 def test_share_link_round_trip() -> None:
     sel = {
-        'mode': 'state', 'states': ['CA', 'NV'], 'name_query': '', 'unitids': [],
+        'mode': 'state', 'states': ['CA', 'NV'], 'unitids': [],
         'cip_codes': ['51.2308', '01.0508'], 'award_levels': [17, 18, 19],
         'include_residual': True, 'aggregation_mode': 'median', 'soc_include': ['29-1123'],
     }
