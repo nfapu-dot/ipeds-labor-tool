@@ -78,6 +78,29 @@ def test_ticket_is_checked_with_the_server() -> None:
     assert auth_cas.last_failure == ''
 
 
+def test_ticket_check_identifies_the_app() -> None:
+    """APU's sign-in server refuses Python's default request label; the check must name the app."""
+    import urllib.request
+    seen = {}
+
+    class _Reply:
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def read(self): return GOOD.encode()
+
+    def fake_urlopen(request, timeout=None):
+        seen['agent'] = request.get_header('User-agent')
+        return _Reply()
+    real = urllib.request.urlopen
+    urllib.request.urlopen = fake_urlopen
+    try:
+        assert auth_cas.validate_ticket(CAS, f'{BASE}/', 'ST-1') == 'jdoe'
+    finally:
+        urllib.request.urlopen = real
+    assert seen['agent'] == auth_cas.USER_AGENT
+    assert 'ipeds-labor-tool' in seen['agent'] and 'Python-urllib' not in seen['agent']
+
+
 def test_optional_list_of_accounts() -> None:
     assert auth_cas.is_allowed('anyone', [])
     assert auth_cas.is_allowed('JDoe', ['jdoe']) and not auth_cas.is_allowed('other', ['jdoe'])

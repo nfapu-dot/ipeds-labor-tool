@@ -95,8 +95,16 @@ def parse_validation(xml_text: str) -> Optional[str]:
     return name
 
 
+# The ticket check names this app. APU's sign-in server sits behind a filter
+# that turns away requests using Python's default label (HTTP 403).
+USER_AGENT = 'ipeds-labor-tool-cas-client/1.0 (APU Strategic Planning app; server-side ticket check)'
+
+
 def _fetch(url: str) -> str:
-    with urllib.request.urlopen(url, timeout=15) as resp:
+    request = urllib.request.Request(
+        url, headers={'User-Agent': USER_AGENT, 'Accept': 'application/xml, text/xml'},
+    )
+    with urllib.request.urlopen(request, timeout=15) as resp:
         return resp.read().decode('utf-8', 'replace')
 
 
