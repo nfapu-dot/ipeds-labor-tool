@@ -20,11 +20,13 @@ ENV HOME=/tmp \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1
 
-# Sign-in through APU's single sign-on (see src/auth_cas.py). Anyone with a
-# campus account gets in; to limit it to named accounts, set CAS_ALLOWED_USERS
-# on the platform (comma-separated account names).
-ENV CAS_SERVER_URL=https://cas.apu.edu/cas \
-    APP_BASE_URL=https://ipeds-labor-tool.app.dev.apu.edu
+# No sign-in: the platform's address is reachable only from APU's network or
+# VPN, and the data is public (the same app runs openly on Hugging Face).
+# To put it behind APU's single sign-on (src/auth_cas.py), set these on the
+# platform, not here:
+#   CAS_SERVER_URL=https://cas.apu.edu/cas
+#   APP_BASE_URL=https://ipeds-labor-tool.app.dev.apu.edu
+#   CAS_ALLOWED_USERS=<optional, comma-separated account names>
 
 USER 1000
 EXPOSE 3000

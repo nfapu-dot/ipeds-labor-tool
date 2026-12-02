@@ -189,5 +189,15 @@ def test_sign_in_is_off_elsewhere() -> None:
     assert at.tabs and not any('Sign in with APU' in m.value for m in at.markdown)
 
 
+def test_campus_copy_ships_with_sign_in_off() -> None:
+    """
+    The campus copy sits on APU's network and serves public data, so its image
+    must not switch sign-in on. Turning it on is a platform setting.
+    """
+    lines = (SRC.parent / 'Containerfile').read_text().splitlines()
+    live = [ln for ln in lines if ln.strip() and not ln.lstrip().startswith('#')]
+    assert not any('CAS_SERVER_URL' in ln or 'APP_BASE_URL' in ln for ln in live)
+
+
 if __name__ == '__main__':
     sys.exit(run_all(globals()))

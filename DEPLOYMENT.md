@@ -69,6 +69,33 @@ Open <https://nforrey-ipeds-labor-tool.hf.space/>, run California + CIP 51.2308,
 confirm the Notes tab shows the source vintages you expect. If the page shows a build
 error, open the Space page and read the **Logs** tab.
 
+## The campus copy (APU auto-deploy)
+
+A second copy runs on APU's own platform at <https://ipeds-labor-tool.app.dev.apu.edu>.
+It is the same code, built from `Containerfile` instead of `Dockerfile`. It is reachable
+from APU's network or VPN and asks for no sign-in.
+
+**To update it**, after step 2 (the GitHub push), ask Claude with the APU connector
+attached: "redeploy ipeds-labor-tool from GitHub with auto-deploy". That runs the
+platform's `integrate_codebase` step with the GitHub address as the source (port 3000,
+health path `/_stcore/health`, one replica). A build takes two to three minutes and can
+wait in a queue first.
+
+Three settings live on the platform, not in this folder. If the app is ever set up again
+from scratch, set them again with the platform's `configure_app` step:
+
+| Setting | Value | Why |
+|---|---|---|
+| Memory | 4Gi limit, 2Gi request, 2 CPU | The default is too small; the first report is stopped for lack of memory |
+| Writable volume | 1Gi mounted at `/tmp` | The platform's disk is read-only everywhere, and the app writes the workbook to a temporary folder |
+| Sign-in | off (no `CAS_SERVER_URL`) | See below |
+
+**Sign-in is off on purpose.** The data is public and the address is on APU's network.
+The app can sit behind APU's single sign-on if that is ever required: set
+`CAS_SERVER_URL=https://cas.apu.edu/cas` and `APP_BASE_URL=<the app's address>` on the
+platform, and optionally `CAS_ALLOWED_USERS` (comma-separated account names). Nothing
+else changes. The code is `src/auth_cas.py`.
+
 ## What is not uploaded to the Space
 
 | Left out | Why |
