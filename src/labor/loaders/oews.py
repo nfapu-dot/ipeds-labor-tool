@@ -102,12 +102,29 @@ def _newest(oews_dir: Path, kind: str) -> Optional[Path]:
     return max(hits)[1] if hits else None
 
 
+_METRO_PATTERN = re.compile(r'^metro_M(\d{4})\.parquet$', re.IGNORECASE)
+
+
+def newest_metro_file(oews_dir: Path) -> Optional[Path]:
+    """Newest metro_M<YYYY>.parquet (built by scripts/build_metro_wages.py), or None."""
+    hits = []
+    for entry in Path(oews_dir).glob('metro_M*.parquet'):
+        m = _METRO_PATTERN.match(entry.name)
+        if m:
+            hits.append((int(m.group(1)), entry))
+    return max(hits)[1] if hits else None
+
+
 def vintage_from_path(path: Path) -> str:
     """'May 2025' from 'national_M2025_dl.xlsx'. OEWS reference month is always May."""
-    m = _FILE_PATTERN.match(Path(path).name)
-    if not m:
-        raise ValueError(f'OEWS: cannot read the release year from file name {Path(path).name!r}')
-    return f'May {m.group(2)}'
+    name = Path(path).name
+    m = _FILE_PATTERN.match(name)
+    if m:
+        return f'May {m.group(2)}'
+    m = _METRO_PATTERN.match(name)
+    if m:
+        return f'May {m.group(1)}'
+    raise ValueError(f'OEWS: cannot read the release year from file name {name!r}')
 
 
 @dataclass(frozen=True)
@@ -115,7 +132,7 @@ class OEWSPaths:
     """File paths for the newest OEWS release in a raw_labor folder."""
     national: Path
     state: Path
-    metro: Optional[Path] = None
+    metro: Optional[Path] = None   # metro_M<YYYY>.parquet, built by scripts/build_metro_wages.py
 
     @classmethod
     def from_dir(cls, raw_labor_dir: Path) -> 'OEWSPaths':
@@ -130,7 +147,7 @@ class OEWSPaths:
             raise ValueError(
                 f'OEWS: national ({national.name}) and state ({state.name}) are different releases'
             )
-        return cls(national=national, state=state, metro=_newest(oews_dir, 'MSA'))
+        return cls(national=national, state=state, metro=newest_metro_file(oews_dir))
 
 
 def _coerce_numeric(value: object) -> tuple[float, str]:
@@ -269,3 +286,31 @@ def load_oews(paths: Optional[OEWSPaths] = None, *, vintage: Optional[str] = Non
     nat = load_national(paths.national, vintage=vintage)
     st = load_state(paths.state, vintage=vintage)
     return pd.concat([nat, st], ignore_index=True)
+
+
+def normalize_metro_workbook(path: Path, area_codes) -> pd.DataFrame:
+    """
+    Read a BLS OEWS metropolitan workbook (MSA_M<YYYY>_dl.xlsx) and keep the
+    detailed occupations for the given area codes, in the same schema as the
+    national and state frames plus AREA (the BLS area code).
+
+    Used once per release by scripts/build_metro_wages.py; the tool itself
+    reads the compact parquet that script writes.
+    """
+    raw = _read_oews_sheet(path)
+    wanted = {str(c).strip() for c in area_codes}
+    raw = raw[raw['AREA'].astype(str).str.strip().isin(wanted)].copy()
+    areas = raw['AREA'].astype(str).str.strip()
+    out = _normalize_oews(raw, area_kind='metro', vintage=vintage_from_path(path))
+    detailed_areas = areas[raw['O_GROUP'] == 'detailed'].reset_index(drop=True)
+    out.insert(3, 'AREA', detailed_areas)
+    return out
+
+
+def load_metro(path: Path) -> pd.DataFrame:
+    """Load the metro wage file written by scripts/build_metro_wages.py."""
+    df = pd.read_parquet(path)
+    missing = [c for c in ('SOCCode', 'AREA', 'AREA_TITLE', 'tot_emp', 'a_median') if c not in df.columns]
+    if missing:
+        raise ValueError(f'OEWS metro: {Path(path).name} is missing expected columns {missing}')
+    return df

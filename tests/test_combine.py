@@ -284,6 +284,39 @@ def test_footer_claims_latest_only_when_the_freshness_check_says_so() -> None:
 
 
 # ---------------------------------------------------------------------------
+# Peer set, metro, distance ed, tuition, growth categories, brief
+# ---------------------------------------------------------------------------
+
+PEER_ARGS = ['--preset', 'apu_peers', '--cip', '51.2308', '--brief']
+
+
+def test_peer_set_run_writes_the_added_sheets_and_a_brief() -> None:
+    path = run_cli(PEER_ARGS)
+    xl = pd.ExcelFile(path)
+    for sheet in ('Growth_Categories', 'Program_Detail', 'Metro_SoCal', 'Metro_by_Occupation'):
+        assert sheet in xl.sheet_names, sheet
+    inst = xl.parse('Institutions')
+    assert set(inst['UNITID']) <= {109785, 110361, 110097, 121309} and len(inst) >= 1
+    disc = xl.parse('Disclosure', header=None).astype(str)
+    table = dict(zip(disc[0], disc[1]))
+    assert table['Primary geography'] == 'CA', 'a peer set in one state uses that state for labor'
+    for field in ('Metro projections', 'Metro wages', 'Distance education', 'Tuition'):
+        assert field in table and table[field] not in ('', 'nan'), field
+    metro = xl.parse('Metro_SoCal')
+    assert len(metro) == 4 and (metro['Annual Openings'] > 0).all()
+    detail = xl.parse('Program_Detail')
+    assert set(detail['Distance Ed (latest year)']) <= {'Yes', 'No', 'Not reported'}
+    briefs = sorted(path.parent.glob('Program_Brief_*.docx'))
+    assert len(briefs) == 1 and briefs[0].stat().st_size > 20_000
+
+
+def test_added_sheets_only_when_they_apply() -> None:
+    xl = pd.ExcelFile(run_cli(UNMATCHED_ARGS))
+    # A program with no occupation link has no metro rows.
+    assert 'Metro_SoCal' not in xl.sheet_names
+
+
+# ---------------------------------------------------------------------------
 # Unmatched programs
 # ---------------------------------------------------------------------------
 

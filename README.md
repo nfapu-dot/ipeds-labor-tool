@@ -8,115 +8,156 @@ app_port: 7860
 pinned: false
 ---
 
-# IPEDS Completions + Labor Market Tool (v2)
+# IPEDS Completions + Labor Market Tool
 
-Strategic-planning tool that joins **IPEDS Completions** (degrees conferred, by program
-and award level) with the **labor market** those programs feed into — wages, employment,
-10-year occupational projections, and demographic context. For any CIP code it answers
-two questions side by side:
+A strategic-planning tool that joins **IPEDS Completions** (awards conferred, by program and
+award level) with the **labor market** those programs feed: wages, employment, ten-year
+projections and job openings. For any program (CIP code) it answers two questions side by
+side:
 
-- **Student demand** — how many graduates, growing or shrinking, here vs. nationally?
-- **Labor demand** — what do those jobs pay, how fast are they growing, how many annual
-  openings, and how does graduate output compare to openings (saturation)?
+- **Student demand** — how many graduates, growing or shrinking, at the institutions you
+  choose and nationally?
+- **Labor demand** — what do the linked occupations pay, how fast are they growing, how many
+  openings a year, and how do completions compare with openings?
 
-It produces a formatted Excel workbook and a point-and-click web app.
+It runs as a web app, from the command line, and writes an Excel workbook and a one-page
+Word brief.
 
-> **This is v2.** The original student-demand-only tool (**v1**) lives in the sibling
-> folder `../Claude Code IPEDS Lookup Tool/` and still runs there independently. v2 = v1's
-> completions analysis **plus** the labor market layer. The two are parallel; running v2
-> does not affect v1.
+Live app: <https://nforrey-ipeds-labor-tool.hf.space/>
 
 ---
 
 ## Launching
 
-### Web app (recommended)
-Double-click **`Launch IPEDS Tool v2.command`**. A Terminal window opens (leave it open —
-it runs the app), and your browser opens to `http://localhost:8502`.
+### Web app
+Double-click **`Launch IPEDS Tool v2.command`**. A Terminal window opens (leave it open) and
+your browser opens to `http://localhost:8502`. The first visit takes about 20 seconds while
+the data loads; after that a report takes a second or two.
 
-First load takes ~10 seconds (reads ~1.4M IPEDS rows). The first "Generate Combined Report"
-of a session takes ~20 seconds while it loads and aggregates the labor data; every report
-after that is ~2 seconds (data is cached for the session).
-
-### CLI (scripted / power users)
+### Command line
 ```bash
-python src/main_v2.py --state CA --cip 51.3801 52.0201 11.0701
+python3 src/main_v2.py --state CA --cip 51.2308 --yes
+python3 src/main_v2.py --preset apu_peers --cip 51.2308 --brief --yes
+python3 src/main_v2.py --state CA --control 2 --cip 51.3801 --soc 29-1141 --yes
 ```
-Output: `output/reports/IPEDS_Completions_COMBINED_{label}_{timestamp}.xlsx`.
+`--yes` stops it from asking questions. `python3 src/main_v2.py --help` lists every option.
+Output goes to `output/reports/`.
 
 ---
 
 ## Using the web app
 
-**Sidebar — pick what to analyze:**
-1. **Selection mode** — *All institutions nationally* · *By state(s)* · *By institution name*
-   · *Specific UNITIDs* · *From institutions.csv*. (National mode auto-selects every
-   institution with completions in your chosen CIPs.)
-2. **Program filters** — CIP codes (searchable by name) and award levels. Leave empty for all.
-3. **Labor settings** — CIP→SOC aggregation method (see [Key concepts](#key-concepts-for-interpretation)).
-4. Click **Generate Combined Report** → download button + tabs appear.
+**Sidebar**
 
-**Tabs:** Institutions · CAGR by Institution · Market View · Labor View · Wage Detail ·
-Growth & Openings · Saturation · Unmatched CIPs · Definitions · Disclosure.
+1. **Generate report** — the button is at the top. Change filters, then press it.
+2. **Institutions** — by state, a peer set (`config/peer_presets.yaml`), all U.S.
+   institutions, by name, or hand-picked. A **Sector** filter (public, private nonprofit,
+   private for-profit) narrows state, national and name selections.
+3. **Programs** — CIP codes, searchable by title. **Award level quick picks** for bachelor's,
+   master's and doctoral; other levels in the list below them.
+4. **Occupations counted toward job openings** — appears once a program is chosen. Every
+   linked occupation counts until you remove one.
+5. **More options** — count second majors too; include "other / not classified" rows; how to
+   combine wages across occupations.
 
-The first three are v1's completions analysis (unchanged in behavior); the rest are the
-labor layer. Labor tabs respect your CIP filter.
+**Results** open with the number of programs found, then five tabs:
+
+| Tab | What is on it |
+|---|---|
+| **Summary** | Completions and change since the first year (selected vs national), selected share of national, median wage, projected job growth, annual openings, a completions trend chart, and a by-program table |
+| **Institutions** | Institutions with completions (with tuition), completions by institution and program with yearly growth, distance-education flags |
+| **Market** | Selected vs national: completions and number of institutions offering each program; size and growth against the average program |
+| **Labor** | Growth and openings (one U.S. row, one state row), each linked occupation, Southern California metro areas (California reports), wage range, completions compared with openings |
+| **Notes** | How to read the report, sources and their release dates, a source note to paste into reports, definitions |
+
+Every table names its source and release on the line beneath it. Caveats sit under
+**How to read this**. Empty rows are hidden unless you switch them on.
+
+**Sharing a report.** After Generate, the page address holds your filters. Copy it; opening
+the link rebuilds the same report.
+
+**Downloads.** *Download Excel workbook* always. *Download program brief (Word)* when 1 to 12
+programs are chosen: one page per program in APU brand style.
 
 ---
 
-## What's in the workbook
+## What is in the workbook
 
-Filename: `IPEDS_Completions_COMBINED_{label}_{timestamp}.xlsx`. Sixteen sheets:
+`IPEDS_Completions_COMBINED_{label}_{timestamp}.xlsx`
 
-**Completions (student demand)**
+**Completions**
 | Sheet | Contents |
 |---|---|
-| `Institutions` | Selected institutions with control / level / Carnegie labels. |
-| `Completions_2020`…`_2024` | Per-year rows: institution × CIP × award level, completions (total/men/women). |
-| `CAGR_by_Institution` | One row per institution × CIP × award level; year columns + 5-yr CAGR + flag, green/red highlighting. |
-| `Market_View` | Long format, **six rows per program** (Selected + National × Completions, Programs (degree-conferring), Programs (all reported, incl. 0 graduates)). |
+| `Institutions` | Selected institutions with control, level and Carnegie labels |
+| `Completions_<year>` | One sheet per year: institution × program × award level, total / men / women |
+| `CAGR_by_Institution` | Institution × program × award level, year columns, yearly growth rate and a flag |
+| `Market_View` | Per program and award level: completions and institution counts, selected and national |
 
 **Labor market**
 | Sheet | Contents |
 |---|---|
-| `Labor_View_Long` | One row per CIP × geography × source × metric — wages, growth, openings. The primary labor view. |
-| `Labor_Detail_by_State` | Per-CIP × state labor detail (wages, employment, suppression counts). |
-| `Saturation_by_CIP` | Annual completions ÷ annual openings, per CIP × geography, with a plain-English reading. |
-| `Combined_Wide_Drilldown` | Everything joined, one wide row per CIP × award level — for analysts who want all columns at once. |
-| `Labor_Flat_SOC_Level` | Drill-down to the individual SOC occupations behind each CIP. |
-| `Unmatched_CIPs` | CIPs in your selection with no SOC mapping (no labor signal available). |
-| `Disclosure` | Source vintages, aggregation method, and the full footer disclosure + caveats. |
+| `Labor_View_Long` | One row per program × geography × source × metric |
+| `Occupations_by_CIP` | Each linked occupation with its own openings and typical entry education, and the total of the ones counted |
+| `Labor_Detail_by_State` | One row per program × geography: wages blended, openings summed |
+| `Combined_Wide_Drilldown` | Completions and labor in one wide row per program × award level |
+| `Labor_Flat_SOC_Level` | Per-occupation wage percentiles and employment |
+| `Saturation_by_CIP` | Completions ÷ openings, with a plain-language reading |
+| `Growth_Categories` | Each program against the average program at its award level |
+| `Program_Detail` | Distance-education flags and tuition by institution × program |
+| `Metro_SoCal`, `Metro_by_Occupation` | Los Angeles, Orange County, Inland Empire and San Diego (California reports) |
+| `Unmatched_CIPs` | Programs the crosswalk links to no occupation |
+| `Disclosure` | Every source and release used, the method, and the caveats |
+
+Every count on every sheet is a whole number of people or jobs.
 
 ---
 
-## Key concepts for interpretation
+## Reading the numbers
 
-**CIP→SOC aggregation method.** Each CIP maps to several SOC occupations with no official
-weights. You choose how to combine them:
-- **Employment-weighted (default)** — weights occupations by national employment, so common
-  jobs dominate. Best reflects where graduates land.
-- **Median of medians** — unweighted; treats every linked occupation equally.
-- **Flat** — no aggregation; one row per CIP × SOC for auditing.
+**Openings are added up, never averaged.** A program is linked to one or more occupations.
+The tool shows each occupation's own openings and adds up the ones you count. Linked
+occupations hire from many programs, so the total overstates the jobs open to one program's
+graduates. Remove an occupation when few of its hires come from the program (college teachers
+for a clinical degree, for example).
 
-**Two program counts.** The Market View shows both:
-- **Programs (degree-conferring)** — institutions that conferred ≥1 award that year.
-- **Programs (all reported, incl. 0 graduates)** — institutions that reported the program
-  even if no one graduated yet. Counts *per year*, so closed programs drop out automatically.
-  This is the convention tools like Hanover use; it runs ahead of degree-conferring in fast-
-  growing fields (new programs exist before their first cohort graduates).
+**Wages and growth are blended.** Across the counted occupations, weighted by employment by
+default. With one occupation counted, they are that occupation's own figures.
 
-**Saturation ratio** = annual completions ÷ annual openings. A **directional signal only** —
-completions reflect your award-level filter but openings span all degree levels; graduates
-move across state lines; the CIP-SOC map is many-to-many. The Saturation tab and the
-Disclosure sheet carry the full caveat. Don't read it as a precise supply/demand balance.
+**Award levels use NCES's labels.** Doctor's degrees come in three kinds: research/scholarship,
+professional practice, and other.
 
-**Vintage mismatch (important).** The sources have different base years — OEWS May 2025,
-BLS Projections 2024–2034, CA EDD 2023–2033, Census ACS 5-year 2023. Cross-source
-comparisons aren't valid without normalization. Every report's Disclosure sheet states this.
+**Completions are first majors** unless "Count second majors too" is on; then they count
+majors awarded, and a double major is counted under both programs.
 
-**Geographic coverage.** State-level wages come from OEWS (all 50 states). State-level
-*projections* come from CA EDD (**California only**) — for other states, saturation falls
-back to national openings or is flagged unavailable.
+**Revised and provisional data.** NCES publishes each year twice. The tool uses the revised
+file wherever one exists; a year still on its provisional release is named as provisional
+everywhere it appears.
+
+**Two counts of institutions.** "Conferring awards" means at least one completion that year.
+"Reporting the program" includes programs with no graduates yet, which catches new programs
+before their first class finishes.
+
+**New Program, No Completions, Program Ended, Missing Data.** Growth-rate flags. A row that is
+zero in both the first and last year is "No Completions", not a new program.
+
+**Completions compared with openings** is a directional signal. Completions follow your
+award-level filter; openings cover every education level; graduates move across state lines.
+
+**Different years.** Completions, wages and projections each have their own release year.
+Read each as a level; do not compare year-to-year movement across them. The Notes tab and the
+Disclosure sheet list every release.
+
+**Geography.** Wages are available for every state. State projections exist for California
+only; elsewhere, growth and openings shown are for the U.S. and labeled so. When every
+selected institution is in one state (a peer set, for example), that state is used.
+
+**Metro areas.** The federal wage survey treats Los Angeles and Orange counties as one area,
+so the two share a wage figure. Their projections are separate.
+
+**Distance education and tuition** come from the NCES files kept with the IPEDS master
+dataset. The flag says the institution reports a program in that field and level that can be
+completed entirely by distance education. Tuition is the institution-wide published average,
+not a program's own rate.
 
 ---
 
@@ -172,70 +213,65 @@ The report footer says "latest release available when last checked on <date>" on
 
 ---
 
-## Requirements & setup
+## Requirements and setup
 
-- Python 3.9+
-- `pip install -r requirements.txt`
-- Census API key (free) in a `.env` file — see [.env.example](.env.example)
-- IPEDS files in `data/raw/`, dictionary + crosswalk in `data/dictionary/`, labor files in
-  `data/raw_labor/` (all already in place). Default year range 2020–2024, set in
-  [config/years.yaml](config/years.yaml).
+- Python 3.9 or later; `pip install -r requirements.txt`
+- Everything the app reads is in the repository. A Census API key (free) in `.env` is needed
+  only to fetch a new population year — see [.env.example](.env.example).
+- For the APU logo on Word briefs, put `APU_Logo_H_Brick_Black.png` in `config/brand/`. The
+  file is not committed because the repository is public; without it the brief sets the
+  university's name in type.
 
 ---
 
 ## Project layout
 
 ```
-Claude Code IPEDS Lookup Tool v2/
-├── CLAUDE.md                       Project guidance for AI sessions
-├── README.md  SPEC.md             This file + the technical spec
-├── Launch IPEDS Tool v2.command   ★ Double-click to start the web app (port 8502)
-├── config/                        years.yaml · cip_filter.yaml · institutions.csv
+├── Launch IPEDS Tool v2.command   Double-click to start the web app (port 8502)
+├── README.md  DEPLOYMENT.md  SPEC.md
+├── config/
+│   ├── years.yaml                 Years covered; which are provisional
+│   ├── peer_presets.yaml          Peer sets (APU and peers)
+│   ├── metros.yaml                Metro areas and their wage areas
+│   ├── cip_filter.yaml  institutions.csv
 ├── data/
-│   ├── raw/                       IPEDS HD + C_A survey files
-│   ├── dictionary/                varlist + CIP-SOC crosswalk (.xlsx)
-│   └── raw_labor/                 OEWS · BLS Projections · CA EDD · Census cache
-├── docs/                          Methodology + inspection findings (see below)
-├── scripts/check_freshness.py     Compares bundled data releases with the publishers
+│   ├── raw/                       NCES directory files (completions CSVs stay local)
+│   ├── processed/                 Completions, distance-ed and tuition files the app reads
+│   ├── dictionary/                NCES Completions dictionary, CIP-SOC crosswalk
+│   └── raw_labor/                 oews/ · projections/ · edd/ (+ regional/) · census/ · freshness.json
+├── scripts/
+│   ├── check_freshness.py         Are the bundled releases still the latest?
+│   ├── run_tests.py               Run every test file
+│   ├── deploy_space.py            Test, then update the live app
+│   ├── build_processed_parquet.py Rebuild completions from NCES files
+│   ├── build_program_extras.py    Rebuild distance-ed and tuition files
+│   ├── build_metro_wages.py       Rebuild metro wages from the BLS metro workbook
+│   └── fetch_census.py            Add a Census year
 ├── src/
-│   ├── loader.py joiner.py aggregator.py reporter.py resolver.py   Shared completions engine
-│   ├── core/crosswalk.py          CIP-SOC loader (shared)
-│   ├── labor/                     loaders/ (oews, projections, edd, census) + aggregator.py
-│   ├── reports/                   combine.py (orchestrator) · writer.py · labels.py
-│   ├── app_v2.py                  Streamlit web app
-│   ├── main_v2.py                 CLI
-│   └── main.py                    Regression-test entry point only (not a user app)
-├── tests/                         Unit + integration + v1-regression tests
-└── output/reports/                Generated workbooks
+│   ├── loader.py joiner.py aggregator.py reporter.py resolver.py   Completions engine
+│   ├── core/crosswalk.py          CIP-SOC crosswalk loader
+│   ├── labor/                     loaders/ · aggregator · occupations · metro · vintages
+│   ├── reports/                   combine (orchestrator) · summary · categories · extras ·
+│   │                              selection · brief · writer · labels
+│   ├── app_v2.py                  Web app
+│   ├── main_v2.py                 Command line
+│   └── main.py                    Entry point for the completions regression test only
+├── tests/                         One script per area; see below
+└── docs/                          Design notes from when the tool was built
 ```
-
-**`main.py` note:** the only "v1" file left in this folder. It exists solely so
-`tests/test_v1_regression.py` can prove the shared completions engine still produces correct
-output after any edit. It is not a user-facing app — use `main_v2.py` / the web app.
-
----
-
-## Read more
-
-| Doc | Covers |
-|---|---|
-| [docs/DATA_SOURCES.md](docs/DATA_SOURCES.md) | Every external source, format, cadence, API keys |
-| [docs/CIP_SOC_AGGREGATION.md](docs/CIP_SOC_AGGREGATION.md) | The three aggregation modes and why employment-weighted is default |
-| [docs/CROSSWALK_INSPECTION_FINDINGS.md](docs/CROSSWALK_INSPECTION_FINDINGS.md) | Structure of the CIP-SOC crosswalk (vintages, sentinels, coverage) |
-| [docs/LABOR_SOURCES_INSPECTION.md](docs/LABOR_SOURCES_INSPECTION.md) | Structure + quirks of each labor file; the vintage-misalignment disclosure |
-| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Orchestrator design |
-| [SPEC.md](SPEC.md) | Full technical specification |
 
 ---
 
 ## Running the tests
 
 ```bash
-python3 tests/test_v1_regression.py     # completions engine unchanged (byte-identical baseline)
-python3 tests/test_combine.py           # end-to-end combined report
-python3 tests/test_aggregator.py        # CIP→SOC aggregation, all three modes
-# plus test_oews_loader / test_projections_loader / test_edd_loader /
-#      test_census_loader / test_core_crosswalk
+python3 scripts/run_tests.py          # everything, about 4 minutes
+python3 scripts/run_tests.py --fast   # skip the end-to-end files
+python3 tests/test_occupations.py     # or any one file
 ```
-After editing any shared-engine module (`loader`, `joiner`, `aggregator`, `reporter`,
-`resolver`), re-run the regression test — it must stay byte-identical to the baseline.
+
+After editing the completions engine (`loader`, `joiner`, `aggregator`, `reporter`,
+`resolver`), `tests/test_v1_regression.py` must still pass. Replace its baseline only when
+the change in output is intended.
+
+To publish, see [DEPLOYMENT.md](DEPLOYMENT.md).

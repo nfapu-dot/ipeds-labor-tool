@@ -1,0 +1,22 @@
+# Southern California metro areas shown in the metro layer.
+#
+# Each area pairs one CA EDD regional projection file with one BLS OEWS wage
+# area. BLS publishes a single wage area for Los Angeles and Orange counties
+# together, so those two share a wage area; their EDD projections are separate.
+#
+#   key        file code used by EDD (data/raw_labor/edd/regional/<key>_occ_projections_<BASE>-<TARGET>.xlsx)
+#   name       label shown to the reader
+#   oews_area  BLS area code in the OEWS metropolitan file
+metros:
+  - key: la
+    name: Los Angeles County
+    oews_area: "31080"
+  - key: oran
+    name: Orange County
+    oews_area: "31080"
+  - key: rive
+    name: Inland Empire (Riverside and San Bernardino counties)
+    oews_area: "40140"
+  - key: sand
+    name: San Diego County
+    oews_area: "41740"

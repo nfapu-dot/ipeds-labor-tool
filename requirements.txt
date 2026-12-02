@@ -5,3 +5,4 @@ rich>=13.0
 rapidfuzz>=3.0
 streamlit>=1.50  # app uses pills, pinned columns, width="stretch"
 matplotlib>=3.7
+python-docx>=1.1  # program brief (.docx)

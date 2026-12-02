@@ -6,36 +6,51 @@ This folder is **v2**. The canonical **v1** (student-demand-only) lives in the s
 CLI/Streamlit/launcher were removed from this folder during cleanup (2026-05-28); v1's app
 still lives in its own folder.
 
-**Status:** Feature-complete (Phases 0–6 done per `docs/PHASE_PLAN.md`).
-Run the app via `Launch IPEDS Tool v2.command` (Streamlit, port 8502) or
-`python src/main_v2.py` (CLI).
+**Status:** In service. Last large change: December 2026 refresh (accuracy fixes, routine
+refresh tooling, five-tab layout, metro layer, peer sets, distance-ed and tuition, growth
+categories, second majors, Word brief). Run the app via `Launch IPEDS Tool v2.command`
+(Streamlit, port 8502) or `python3 src/main_v2.py` (command line). Live app on Hugging Face
+Spaces; see `DEPLOYMENT.md`.
 
 ## Structure
 - **Shared completions engine** — `src/loader.py`, `joiner.py`, `aggregator.py`,
-  `reporter.py`, `resolver.py`. The original IPEDS pipeline; the v2 layer imports it.
-  This is NOT redundant v1 — it's the foundation v2 runs on. Edit with care.
-- **v2 layer** — `src/core/` (CIP-SOC crosswalk), `src/labor/` (loaders + aggregator),
-  `src/reports/` (orchestrator `combine.py`, Excel `writer.py`, labels), `src/app_v2.py`
-  (Streamlit), `src/main_v2.py` (CLI).
+  `reporter.py`, `resolver.py`. The labor and report layers import it. Edit with care.
+- **Labor layer** — `src/core/` (CIP-SOC crosswalk), `src/labor/` (loaders, aggregator,
+  occupations, metro, vintages).
+- **Report layer** — `src/reports/` (orchestrator `combine.py`, `summary.py`, `categories.py`,
+  `extras.py`, `selection.py`, `brief.py`, Excel `writer.py`, `labels.py`), `src/app_v2.py`
+  (Streamlit), `src/main_v2.py` (command line).
 - **Regression guard** — `src/main.py` + `tests/test_v1_regression.py` lock the completions
-  engine's output against `tests/fixtures/v1_baseline.xlsx`. `main.py` is retained ONLY as
-  that test's entry point (there is no separate v1 app here anymore). Run the test after any
-  edit to a shared-engine module.
+  engine's output against `tests/fixtures/v1_baseline.xlsx`. Run the test after any edit to a
+  shared-engine module.
 
 ## Start here
-Orientation docs under `docs/`: `V2_KICKOFF`, `ARCHITECTURE`, `DATA_SOURCES`,
-`CIP_SOC_AGGREGATION`, `PHASE_PLAN`, `CROSSWALK_INSPECTION_FINDINGS`,
-`LABOR_SOURCES_INSPECTION`.
+`README.md` (how it works, how to refresh data), `DEPLOYMENT.md` (how to publish). Design
+history is under `docs/`.
+
+## Working rules learned the hard way
+- **One vintage list.** Every release year shown to a user comes from `src/labor/vintages.py`,
+  filled from the loaded files. Never type a release year in user-facing code;
+  `tests/test_vintages.py` fails if you do.
+- **Openings are summed, in whole jobs.** BLS thousands are converted once, in
+  `src/labor/aggregator.py`. Do not multiply by 1000 anywhere else.
+- **No version or process language** ("v2", "Phase", "legacy") in the app, the workbook or the
+  brief. `tests/test_clean_language.py` checks.
+- **Tests:** `python3 scripts/run_tests.py`. Tests are plain scripts; pytest is not installed.
+  Run them from a copy outside iCloud if a file read stalls.
+- **Publishing:** `git push origin main`, then `python3 scripts/deploy_space.py`. Never
+  `git push` to the Hugging Face remote.
+- **`Claude outputs/`** holds working files and superseded data. It is gitignored; keep it so.
 
 ## Non-negotiables
 - **Protect the completions engine.** After editing any shared-engine module, re-run
-  `python tests/test_v1_regression.py` — output must stay byte-identical to the baseline
-  unless a change is explicitly intended and approved.
+  `python3 tests/test_v1_regression.py` — output must match the baseline unless a change is
+  explicitly intended and approved.
 - **Source rigor.** Distinguish confirmed facts from inferences. Cite primary sources
   (BLS, NCES, Census). Flag analytical gaps explicitly. Document every methodology choice
   in code AND in report footers.
 - **Vintage discipline.** OEWS / BLS Projections / EDD / Census have different base years;
-  every combined report must disclose the mismatch (see `docs/LABOR_SOURCES_INSPECTION.md`).
+  every report must disclose the mismatch (the Disclosure sheet and Notes tab do).
 - **No web scraping or paid sources.** All data sources must be free and ToS-clean.
 
 ## User context

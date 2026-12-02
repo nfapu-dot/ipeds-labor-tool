@@ -24,8 +24,14 @@ USER_FACING = [
     SRC / 'reports' / 'combine.py',
     SRC / 'reports' / 'labels.py',
     SRC / 'reports' / 'writer.py',
+    SRC / 'reports' / 'summary.py',
+    SRC / 'reports' / 'brief.py',
+    SRC / 'reports' / 'extras.py',
+    SRC / 'reports' / 'categories.py',
+    SRC / 'reports' / 'selection.py',
     SRC / 'labor' / 'aggregator.py',
     SRC / 'labor' / 'occupations.py',
+    SRC / 'labor' / 'metro.py',
     SRC / 'labor' / 'vintages.py',
 ]
 
@@ -111,6 +117,19 @@ def test_column_label_takes_its_year_from_the_list() -> None:
     v = vintages.build_vintages(*_frames(), mode='median')
     assert labels.display_label('bls_median_annual_wage_base', v) == 'Median Annual Wage (BLS Projections, 2031)'
     assert '20' not in labels.display_label('bls_median_annual_wage_base')
+
+
+def test_optional_layers_join_the_list_and_the_footer() -> None:
+    v = vintages.with_completions(vintages.build_vintages(*_frames(), mode='median'), 2026, 2031, [],
+                                  majors_note='first and second majors')
+    assert 'first and second majors' in v['completions']
+    v = vintages.add_layers(v, {'edd_regional': 'CA EDD regional projections 2029-2039',
+                                'oews_metro': 'BLS OEWS May 2031 metropolitan areas'}, None,
+                            {'tuition': 'NCES IPEDS Institutional Characteristics, 2030-31 charges'})
+    assert 'CA EDD regional projections 2029-2039' in v['disclosure']
+    assert '2030-31 charges' in v['disclosure']
+    assert vintages.source_line(v, 'edd_regional', 'oews_metro') == (
+        'Source: CA EDD regional projections 2029-2039; BLS OEWS May 2031 metropolitan areas.')
 
 
 def test_source_line() -> None:

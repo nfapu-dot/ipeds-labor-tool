@@ -44,7 +44,9 @@ from loader import load_all, load_cip_filter_config, load_years_config  # noqa: 
 from reporter import (  # noqa: E402  type: ignore[import-not-found]
     AWLEVEL_LABELS, CAGR_FLAG_DEFINITIONS, CARNEGIE_LABELS, CONTROL_LABELS, ICLEVEL_LABELS,
 )
+from reports import brief as reports_brief  # noqa: E402
 from reports import combine as reports_combine  # noqa: E402
+from reports import selection as reports_selection  # noqa: E402
 from reports import summary as reports_summary  # noqa: E402
 from reports import writer as reports_writer  # noqa: E402
 
@@ -65,9 +67,13 @@ REPORTS_DIR = PROJECT_ROOT / 'output' / 'reports'
 
 TAB_NAMES = ['Summary', 'Institutions', 'Market', 'Labor', 'Notes']
 
+# A brief is one page per program; past this many it stops being a brief.
+BRIEF_MAX_PROGRAMS = 12
+
 # How institutions are chosen: internal key → label shown.
 MODES: Dict[str, str] = {
     'state': 'By state',
+    'peers': 'Peer set',
     'national': 'All U.S. institutions',
     'name': 'By institution name',
     'unitids': 'Pick institutions',
@@ -81,6 +87,9 @@ QUICK_PICKS: Dict[str, List[int]] = {
     "Master's": [7],
     'Doctoral': [17, 18, 19],
 }
+
+# Sector filter: label → NCES control code.
+SECTORS: Dict[str, int] = {label: code for code, label in CONTROL_LABELS.items()}
 
 # How wages and growth are combined across a program's occupations.
 WAGE_METHODS: Dict[str, Tuple[str, str]] = {
@@ -153,6 +162,7 @@ def cached_option_maps() -> dict:
         'aw_by_code': {v: k for k, v in aw_map.items()},
         'states': sorted(metadata['STABBR'].dropna().unique().tolist()),
         'crosswalk_pairs': pairs,
+        'presets': reports_selection.load_presets(PROJECT_ROOT),
     }
 
 
@@ -179,12 +189,18 @@ def cached_dataset(selection_key: str) -> Optional[dict]:
     unitids, label = resolve_unitids(selections, v1_data['metadata'], v1_data['ca'])
     if not unitids:
         return None
-    states = selections.get('states') or []
+    # Labor geography: the state(s) chosen, or the one state every selected
+    # institution shares (a peer set in California gets California figures).
+    if selections['mode'] == 'state':
+        states = selections.get('states') or []
+    else:
+        shared = reports_selection.common_state(v1_data['metadata'], unitids)
+        states = [shared] if shared else []
     dataset = reports_combine.build_combined_dataset(
         unitids=unitids,
         cip_codes=selections.get('cip_codes') or None,
         award_levels=selections.get('award_levels') or None,
-        states=states if (selections['mode'] == 'state' and states) else None,
+        states=states or None,
         include_residual=bool(selections.get('include_residual')),
         aggregation_mode=selections.get('aggregation_mode', labor_aggregator.MODE_WEIGHTED),
         project_root=PROJECT_ROOT,
@@ -193,9 +209,16 @@ def cached_dataset(selection_key: str) -> Optional[dict]:
         v1_data=v1_data,
         labor_sources=cached_load_labor_sources(),
         soc_include=selections.get('soc_include'),
+        second_majors=bool(selections.get('second_majors')),
     )
     dataset['n_selected'] = len(unitids)
     return dataset
+
+
+@st.cache_resource(show_spinner=False, max_entries=4)
+def cached_brief(selection_key: str, scope: str) -> bytes:
+    """The Word program brief for one set of filters."""
+    return reports_brief.brief_bytes(cached_dataset(selection_key), scope=scope)
 
 
 @st.cache_resource(show_spinner=False, max_entries=4)
@@ -222,6 +245,12 @@ def resolve_unitids(
 ) -> Tuple[List[int], str]:
     """Turn the institution filters into a UNITID list and a file-name label."""
     mode = selections.get('mode', 'state')
+    # Sector filter narrows state, national and name selections. A peer set
+    # or hand-picked list is taken as given.
+    metadata = reports_selection.apply_sector(metadata, selections.get('controls'))
+    sector_ids = set(metadata['UNITID'].dropna().astype(int)) if selections.get('controls') else None
+    if mode == 'peers':
+        return sorted(set(int(u) for u in selections.get('unitids') or [])), selections.get('preset') or 'peers'
     if mode == 'national':
         # Every institution with at least one completion in the chosen
         # programs (or every institution if no program is chosen).
@@ -239,6 +268,8 @@ def resolve_unitids(
             if aw_set:
                 sub = sub[sub['AWLEVEL'].isin(aw_set)]
             uids.update(int(u) for u in sub['UNITID'].dropna())
+        if sector_ids is not None:
+            uids &= sector_ids
         return sorted(uids), 'national'
     if mode == 'state':
         states = selections.get('states') or []
@@ -302,6 +333,16 @@ def init_state_from_link(maps: dict, cip_cfg: dict) -> None:
     ss['w_quick'] = quick
     ss['w_aw'] = [maps['aw_by_code'][c] for c in other if c in maps['aw_by_code']]
 
+    presets = maps['presets']
+    preset_key = params.get('preset')
+    preset = next((p for p in presets if p['key'] == preset_key), presets[0] if presets else None)
+    if preset:
+        ss['w_preset'] = preset['name']
+        chosen = [u for u in params.get('unitids', []) if u in preset['unitids']] if mode == 'peers' else []
+        ss['w_peers'] = [maps['inst_by_id'][u] for u in (chosen or preset['unitids']) if u in maps['inst_by_id']]
+    by_code = {code: label for label, code in SECTORS.items()}
+    ss['w_sector'] = [by_code[c] for c in params.get('controls', []) if c in by_code]
+    ss['w_major2'] = bool(params.get('second_majors', False))
     ss['w_resid'] = bool(params.get('include_residual', False))
     wage = params.get('aggregation_mode', labor_aggregator.MODE_WEIGHTED)
     ss['w_wage'] = WAGE_METHODS.get(wage, WAGE_METHODS[labor_aggregator.MODE_WEIGHTED])[0]
@@ -355,6 +396,28 @@ def render_sidebar(v1_data: dict, maps: dict) -> Tuple[dict, bool]:
             placeholder='Type a name',
         )
         unitids = [maps['inst'][p] for p in picks]
+    preset_key = ''
+    if mode == 'peers':
+        presets = maps['presets']
+        if not presets:
+            sb.caption('No peer sets are defined in config/peer_presets.yaml.')
+        else:
+            names = [p['name'] for p in presets]
+            preset = presets[names.index(sb.selectbox('Peer set', options=names, key='w_preset'))]
+            preset_key = preset['key']
+            members = [maps['inst_by_id'][u] for u in preset['unitids'] if u in maps['inst_by_id']]
+            if any(m not in members for m in st.session_state.get('w_peers', [])):
+                st.session_state['w_peers'] = members
+            picks = sb.multiselect('Institutions in the set', options=members, key='w_peers')
+            unitids = [maps['inst'][p] for p in picks]
+    controls: List[int] = []
+    if mode in ('state', 'national', 'name'):
+        sector_picks = sb.pills(
+            'Sector', options=list(SECTORS.keys()), selection_mode='multi', key='w_sector',
+            help='Limits the selected institutions. Leave empty for all sectors. '
+                 'National figures always cover every sector.',
+        ) or []
+        controls = sorted(SECTORS[p] for p in sector_picks)
 
     sb.header('Programs')
     cip_picks = sb.multiselect(
@@ -397,6 +460,11 @@ def render_sidebar(v1_data: dict, maps: dict) -> Tuple[dict, bool]:
             soc_include = picked
 
     with sb.expander('More options'):
+        second_majors = st.checkbox(
+            'Count second majors too', key='w_major2',
+            help='Adds second majors to first majors. Counts then mean majors awarded, not '
+                 'graduates: a double major is counted under both programs.',
+        )
         include_residual = st.checkbox(
             'Include "other / not classified" program rows', key='w_resid',
             help='Adds the catch-all rows NCES reports under two-digit codes such as 99.',
@@ -425,6 +493,9 @@ def render_sidebar(v1_data: dict, maps: dict) -> Tuple[dict, bool]:
         'include_residual': bool(include_residual),
         'aggregation_mode': aggregation_mode,
         'soc_include': soc_include,
+        'controls': controls,
+        'preset': preset_key,
+        'second_majors': bool(second_majors),
     }
     return selections, generate
 
@@ -631,9 +702,11 @@ def render_summary_tab(dataset: dict) -> None:
         vintage, 'completions', 'oews', 'projections', *(['edd'] if dataset['primary_state'] == 'CA' else [])))
 
     how_to_read([
-        '**Completions** are awards conferred, first majors only, for the programs and award '
-        'levels in your filters. "Selected" is the institutions you chose; "National" is every '
-        'U.S. institution.',
+        ('**Completions** here count first and second majors, so a graduate with a double major '
+         'is counted under both programs. ' if dataset.get('second_majors') else
+         '**Completions** are awards conferred, first majors only. ')
+        + 'They cover the programs and award levels in your filters. "Selected" is the '
+        'institutions you chose; "National" is every U.S. institution.',
         f'**Change since {start}** is the total change over the five reporting years, not a '
         'yearly rate.',
         '**Wages** come from a different year than completions, and **projections** look ten '
@@ -675,14 +748,24 @@ def render_institutions_tab(dataset: dict) -> None:
         view['Level'] = view['ICLEVEL'].map(ICLEVEL_LABELS)
     if 'CARNEGIE' in view.columns:
         view['Carnegie Classification'] = view['CARNEGIE'].map(CARNEGIE_LABELS)
+    tuition = dataset.get('institution_tuition', pd.DataFrame())
+    tuition_cols: List[str] = []
+    if not tuition.empty:
+        view = view.merge(tuition, on='UNITID', how='left')
+        tuition_cols = [c for c in ('Undergraduate Tuition', 'Graduate Tuition') if c in view.columns]
+        for c in tuition_cols:
+            view[c] = pd.to_numeric(view[c], errors='coerce').astype(float)
     show_cols = [c for c in (
-        'INSTNM', 'UNITID', 'CITY', 'STABBR', 'Control', 'Level', 'Carnegie Classification',
+        'INSTNM', 'UNITID', 'CITY', 'STABBR', 'Control', 'Level', *tuition_cols, 'Carnegie Classification',
     ) if c in view.columns]
+    charges_year = tuition['Charges Year'].dropna().iloc[0] if (not tuition.empty and tuition['Charges Year'].notna().any()) else ''
     show_table(
         view[show_cols].rename(columns={
             'INSTNM': 'Institution', 'STABBR': 'State', 'CITY': 'City', 'UNITID': 'IPEDS ID',
         }).sort_values('Institution').reset_index(drop=True),
-        pin=1, source='Source: NCES IPEDS Institutional Characteristics.',
+        {c: '${:,.0f}' for c in tuition_cols}, pin=1,
+        source='Source: NCES IPEDS Institutional Characteristics'
+               + (f'; tuition is the {charges_year} in-state average for full-time students.' if tuition_cols else '.'),
     )
 
     st.subheader('Completions by institution and program')
@@ -711,6 +794,28 @@ def render_institutions_tab(dataset: dict) -> None:
         shown[order], {**{c: _fmt_int_blank for c in year_cols}, 'CAGR': '{:+.1%}'},
         pin=3, cagr_fill=True, source=labor_vintages.source_line(vintage, 'completions'),
     )
+
+    detail = dataset.get('program_detail', pd.DataFrame())
+    if not detail.empty:
+        st.subheader('Distance education and tuition')
+        end_col = f'{end_year} Completions'
+        d = detail if show_all else reports_summary.drop_empty_rows(detail, [end_col], zero_is_empty=True)
+        d = d[[c for c in ('Institution', 'Program', 'Award Level', end_col, 'Distance Ed (latest year)',
+                           'Distance Ed (any year)', 'Published Tuition', 'Tuition Basis', 'State')
+               if c in d.columns]]
+        show_table(
+            d, {end_col: _fmt_int_blank, 'Published Tuition': '${:,.0f}'}, pin=3,
+            source=labor_vintages.source_line(vintage, 'distance_ed', 'tuition'),
+        )
+        how_to_read([
+            '**Distance ed** says whether the institution reports that at least one of its programs '
+            'in this field and award level can be completed entirely by distance education. It '
+            'describes how the program is offered, not how graduates studied.',
+            '**Not reported** means the institution filed no program record for that field and level.',
+            '**Published tuition** is the institution-wide in-state average for full-time students: the '
+            'graduate rate for graduate awards, the undergraduate rate otherwise. A program may charge '
+            'a different rate.',
+        ])
 
 
 # ---------------------------------------------------------------------------
@@ -747,7 +852,20 @@ def render_market_tab(dataset: dict) -> None:
         shown[order], {**{c: _fmt_int_blank for c in year_cols}, 'CAGR': '{:+.1%}'},
         pin=4, cagr_fill=True, source=labor_vintages.source_line(vintage, 'completions'),
     )
+    cats = dataset.get('growth_categories', pd.DataFrame())
+    if not cats.empty:
+        st.subheader('Size and growth against the average program')
+        st.caption(
+            'National completions for each program and award level, compared with all U.S. '
+            'programs at the same award level.'
+        )
+        fmt = {c: '{:,.0f}' for c in cats.columns if 'Completions' in c or c == 'Average Program'}
+        fmt.update({c: '{:+.1%}' for c in cats.columns if 'Change' in c})
+        show_table(cats, fmt, pin=3, source=labor_vintages.source_line(vintage, 'completions'))
     how_to_read([
+        '**Size** compares a program\'s national completions with the average program at the same '
+        'award level. **Growth** compares its change with the change in all completions at that '
+        'level. "Slower" includes shrinking while the average grows.',
         'Each program and award level has up to three rows for the selected institutions and '
         'three for the nation.',
         '**Completions** — awards conferred.',
@@ -814,6 +932,27 @@ def render_labor_tab(dataset: dict, selections: dict) -> None:
         }, pin=3,
         source=labor_vintages.source_line(vintage, 'projections', *edd_key, 'oews', 'crosswalk'),
     )
+
+    metro = dataset.get('metro_summary', pd.DataFrame())
+    if not metro.empty:
+        st.subheader('Southern California metro areas')
+        st.caption(
+            'Regional projections from CA EDD with wages for the matching federal wage area. '
+            'Los Angeles and Orange counties share one wage area, so their wage is the same.'
+        )
+        show_table(
+            metro, {'Projected 10-yr Growth %': '{:+.1%}', 'Annual Openings': '{:,.0f}',
+                    'Occupations Counted': '{:,.0f}', 'Employment': '{:,.0f}',
+                    'Median Annual Wage': '${:,.0f}'},
+            pin=3, source=labor_vintages.source_line(vintage, 'edd_regional', 'oews_metro'),
+        )
+        with st.expander('Metro areas by occupation'):
+            show_table(
+                dataset.get('metro_occupations', pd.DataFrame()),
+                {'Employment': '{:,.0f}', 'Projected 10-yr Growth %': '{:+.1%}', 'Annual Openings': '{:,.0f}',
+                 'Median Annual Wage (CA EDD)': '${:,.0f}', 'Median Annual Wage (BLS OEWS)': '${:,.0f}'},
+                pin=4, source=labor_vintages.source_line(vintage, 'edd_regional', 'oews_metro'),
+            )
 
     st.subheader('Wage range')
     agg = dataset.get('labor_aggregated_filtered', pd.DataFrame())
@@ -944,6 +1083,10 @@ def render_notes_tab(dataset: dict) -> None:
             ('BLS Projections (U.S. growth, openings)', vintage.get('projections', '')),
             ('CA EDD (California growth, openings)', vintage.get('edd', '')),
             ('Census ACS (state population)', vintage.get('census', '')),
+            *[(name, vintage[k]) for name, k in (
+                ('Metro projections', 'edd_regional'), ('Metro wages', 'oews_metro'),
+                ('Distance education', 'distance_ed'), ('Tuition', 'tuition'),
+            ) if vintage.get(k)],
             ('CIP-SOC crosswalk', vintage.get('crosswalk', '')),
             ('Wages and growth combined across occupations by', vintage.get('aggregation_label', '')),
             ('Releases last compared with publishers', vintage.get('checked', '') or 'Not recorded'),
@@ -966,6 +1109,10 @@ def scope_text(selections: dict, maps: dict) -> str:
     mode = selections['mode']
     if mode == 'state':
         where = ', '.join(reports_summary.state_name(s) for s in selections['states'])
+    elif mode == 'peers':
+        preset = next((p for p in maps['presets'] if p['key'] == selections.get('preset')), None)
+        full = preset and sorted(preset['unitids']) == sorted(selections.get('unitids') or [])
+        where = preset['name'] if full else f"{len(selections.get('unitids') or [])} institutions from a peer set"
     elif mode == 'national':
         where = 'All U.S. institutions'
     elif mode == 'name':
@@ -988,7 +1135,13 @@ def scope_text(selections: dict, maps: dict) -> str:
         level_text = '; '.join(AWLEVEL_LABELS.get(c, str(c)) for c in levels)
     else:
         level_text = f'{len(levels)} award levels'
-    return f'{where} · {programs} · {level_text}'
+    sectors = [CONTROL_LABELS[c] for c in selections.get('controls') or [] if c in CONTROL_LABELS]
+    if sectors and mode in ('state', 'national', 'name'):
+        where += f" ({', '.join(sectors).lower()} only)"
+    text = f'{where} · {programs} · {level_text}'
+    if selections.get('second_majors'):
+        text += ' · first and second majors'
+    return text
 
 
 def render_results(selections: dict, maps: dict) -> None:
@@ -1015,12 +1168,24 @@ def render_results(selections: dict, maps: dict) -> None:
 
     with st.spinner('Preparing the Excel workbook…'):
         file_name, data = cached_workbook(key)
-    left, right = st.columns([1, 2])
+    left, middle, right = st.columns([1, 1, 2])
     left.download_button(
         'Download Excel workbook', data=data, file_name=file_name,
         mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
         width='stretch', key='w_download_xlsx',
     )
+    n_cips = len(selections.get('cip_codes') or [])
+    if 1 <= n_cips <= BRIEF_MAX_PROGRAMS:
+        where = scope_text(selections, maps).split(' · ')[0]
+        middle.download_button(
+            'Download program brief (Word)', data=cached_brief(key, where),
+            file_name=file_name.replace('IPEDS_Completions_COMBINED', 'Program_Brief').replace('.xlsx', '.docx'),
+            mime='application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+            width='stretch', key='w_download_brief',
+            help='One page per program, in APU brand style.',
+        )
+    else:
+        middle.caption(f'Choose 1 to {BRIEF_MAX_PROGRAMS} programs to get a one-page Word brief for each.')
     right.caption('To share this report, copy the page address. It carries your filters.')
 
     tabs = st.tabs(TAB_NAMES)

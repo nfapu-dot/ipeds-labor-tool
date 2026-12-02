@@ -273,8 +273,8 @@ _PARAMS = (
     ('include_residual', 'res', 'bool'),
     ('aggregation_mode', 'wage', 'str'),
     ('controls', 'sector', 'ints'),
+    ('preset', 'preset', 'str'),
     ('second_majors', 'major2', 'bool'),
-    ('metro', 'metro', 'bool'),
 )
 
 

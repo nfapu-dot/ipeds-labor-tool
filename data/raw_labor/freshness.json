@@ -55,6 +55,46 @@
       "note": ""
     },
     {
+      "key": "edd_la",
+      "source": "CA EDD Los Angeles County",
+      "bundled": "2023-2033",
+      "latest": "2023-2033",
+      "current": true,
+      "method": "automatic",
+      "url": "https://labormarketinfo.edd.ca.gov/data/employment-projections.html",
+      "note": ""
+    },
+    {
+      "key": "edd_oran",
+      "source": "CA EDD Orange County",
+      "bundled": "2023-2033",
+      "latest": "2023-2033",
+      "current": true,
+      "method": "automatic",
+      "url": "https://labormarketinfo.edd.ca.gov/data/employment-projections.html",
+      "note": ""
+    },
+    {
+      "key": "edd_rive",
+      "source": "CA EDD Inland Empire (Riverside-San Bernardino)",
+      "bundled": "2023-2033",
+      "latest": "2023-2033",
+      "current": true,
+      "method": "automatic",
+      "url": "https://labormarketinfo.edd.ca.gov/data/employment-projections.html",
+      "note": ""
+    },
+    {
+      "key": "edd_sand",
+      "source": "CA EDD San Diego County",
+      "bundled": "2023-2033",
+      "latest": "2023-2033",
+      "current": true,
+      "method": "automatic",
+      "url": "https://labormarketinfo.edd.ca.gov/data/employment-projections.html",
+      "note": ""
+    },
+    {
       "key": "census",
       "source": "Census ACS 5-year",
       "bundled": "2024",

@@ -57,8 +57,12 @@ from loader import (  # type: ignore[import-not-found]
 # Labor modules
 from core import crosswalk as core_crosswalk
 from labor import aggregator as labor_aggregator
+from labor import metro as labor_metro
 from labor import occupations as labor_occupations
 from labor import vintages as labor_vintages
+from reports import categories as reports_categories
+from reports import extras as reports_extras
+from reports import selection as reports_selection
 from labor.loaders import oews as oews_loader
 from labor.loaders import projections as projections_loader
 from labor.loaders import edd as edd_loader
@@ -239,6 +243,7 @@ def build_completions_layer(
     cip_cfg: Optional[dict] = None,
     quiet: bool = True,
     v1_data: Optional[dict] = None,
+    second_majors: bool = False,
 ) -> dict:
     """
     Run v1's completions pipeline. Returns a dict containing the same
@@ -276,6 +281,17 @@ def build_completions_layer(
         )
         metadata = build_institution_metadata(loaded['hd'])
         cip_titles = build_cip_title_lookup(loaded['crosswalk'])
+
+    # Optional: add second majors to first majors. Counts then mean majors
+    # awarded, not graduates. The combined frames are kept on the pre-loaded
+    # data so the web app builds them once.
+    if second_majors:
+        holder = v1_data if v1_data is not None else loaded
+        if 'ca_with_second_majors' not in holder:
+            holder['ca_with_second_majors'] = reports_selection.add_second_majors(
+                loaded['ca'], project_root / 'data' / 'processed',
+            )
+        loaded = {**loaded, 'ca': holder['ca_with_second_majors']}
 
     final_cips = [str(c).strip() for c in (cip_codes or cip_cfg['cip_codes'])]
     final_aws = list(award_levels) if award_levels else list(cip_cfg['award_levels'])
@@ -360,6 +376,9 @@ def load_labor_sources(project_root: Path) -> dict:
         'edd': edd_loader.load_edd(edd_loader.latest_edd_path(raw_labor / 'edd')),
         'census': census_loader.load_census(cache_dir=raw_labor / 'census'),
         'unmatched_cips': labor_aggregator.unmatched_cips_in_crosswalk(cw_sentinels),
+        # Optional layers — None when their files are not installed.
+        'metro': labor_metro.load_metro_sources(project_root),
+        'extras': reports_extras.load_extras(project_root),
     }
 
 
@@ -407,6 +426,8 @@ def aggregate_labor(
     return {
         **{k: sources[k] for k in ('crosswalk', 'crosswalk_with_sentinels', 'oews',
                                    'projections', 'edd', 'census', 'unmatched_cips')},
+        'metro': sources.get('metro'),
+        'extras': sources.get('extras'),
         'aggregated': aggregated,
         'flat': flat,
         'vintage': vintage,
@@ -818,6 +839,7 @@ def build_combined_dataset(
     v1_data: Optional[dict] = None,
     labor_sources: Optional[dict] = None,
     soc_include: Optional[List[str]] = None,
+    second_majors: bool = False,
 ) -> dict:
     """
     Run the completions and labor pipelines, build the combined per-CIP view,
@@ -835,6 +857,8 @@ def build_combined_dataset(
       label         — filename suffix for the output
       soc_include   — SOC codes that count toward openings (and the wage /
                       growth rollup). None = every linked occupation counts.
+      second_majors — add second majors to first majors (counts majors, not
+                      graduates).
 
     Performance injection (both optional; used by the Streamlit app):
       v1_data       — pre-loaded IPEDS data (see build_completions_layer).
@@ -859,6 +883,7 @@ def build_combined_dataset(
         project_root=project_root,
         quiet=quiet,
         v1_data=v1_data,
+        second_majors=second_majors,
     )
     if soc_include is not None:
         soc_include = sorted({str(c).strip() for c in soc_include})
@@ -934,11 +959,44 @@ def build_combined_dataset(
         end_year=end_year,
     )
 
-    # Add the completions release to the vintage list, so the Disclosure sheet
-    # and every caption name the IPEDS release alongside the labor sources.
+    # Where each program sits against the average program at its award level.
+    from reporter import AWLEVEL_LABELS  # type: ignore[import-not-found]
+    growth_categories = reports_categories.growth_categories(
+        completions['loaded']['ca'], completions['cip_titles'],
+        cip_codes=cip_codes, award_levels=award_levels,
+        start_year=start_year, end_year=end_year, award_labels=AWLEVEL_LABELS,
+    )
+
+    # Distance-education flags and tuition for the programs in the report.
+    extras = labor.get('extras')
+    program_detail = reports_extras.program_detail(completions['cagr_df'], extras, end_year)
+    if not program_detail.empty:
+        program_detail['Award Level'] = program_detail['Award Level'].map(
+            lambda v: AWLEVEL_LABELS.get(int(v), str(v)) if pd.notna(v) else ''
+        )
+    institution_tuition = reports_extras.institution_tuition(completions['institutions_view'], extras)
+
+    # Southern California metro areas — only when California is the geography.
+    metro_sources = labor.get('metro') if primary_state == 'CA' else None
+    metro_summary, metro_occupations = labor_metro.build_metro_view(
+        metro_sources,
+        crosswalk_df=labor['crosswalk'],
+        projections_df=labor['projections'],
+        cip_codes=cip_codes,
+        soc_include=soc_include,
+    )
+
+    # Add the completions release and any optional layers to the vintage list,
+    # so the Disclosure sheet and every caption name each release used.
     vintage = labor_vintages.with_completions(
         labor['vintage'], start_year, end_year,
         completions['years_cfg'].get('provisional_years', []),
+        majors_note=reports_selection.SECOND_MAJOR_NOTE if second_majors else '',
+    )
+    vintage = labor_vintages.add_layers(
+        vintage,
+        metro_sources['vintage'] if (metro_sources and not metro_summary.empty) else None,
+        extras['vintage'] if (extras and not program_detail.empty) else None,
     )
     labor = {**labor, 'vintage': vintage}
 
@@ -953,6 +1011,14 @@ def build_combined_dataset(
         'labor_flat_filtered': labor_flat_filtered,
         'occupation_detail': occupation_detail,
         'soc_include': soc_include,
+        'cip_codes': list(cip_codes) if cip_codes else None,
+        'award_levels': list(award_levels) if award_levels else None,
+        'second_majors': second_majors,
+        'growth_categories': growth_categories,
+        'program_detail': program_detail,
+        'institution_tuition': institution_tuition,
+        'metro_summary': metro_summary,
+        'metro_occupations': metro_occupations,
         'unmatched_filtered': unmatched_filtered,
         'saturation': saturation,
         'saturation_caveat': _saturation_caveat(vintage),

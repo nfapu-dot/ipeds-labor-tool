@@ -13,6 +13,10 @@ Sheets appended:
   Combined_Wide_Drilldown  One row per program × award level: completions + labor
   Labor_Flat_SOC_Level     Per-occupation source rows
   Saturation_by_CIP        Completions ÷ openings
+  Growth_Categories        Each program vs the average program at its award level
+  Program_Detail           Distance-education flags and tuition by institution × program
+  Metro_SoCal              Southern California metro areas, by program (California reports)
+  Metro_by_Occupation      The same, by occupation
   Unmatched_CIPs           Programs with no occupation link in the crosswalk
   Disclosure               Source vintages + method notes
 
@@ -52,8 +56,10 @@ RATIO_FORMAT = '0.00'
 def _number_format_for(header: str) -> Optional[str]:
     """Pick a number format from a plain-English column header."""
     h = header.lower()
-    if 'growth %' in h or "bachelor's+" in h or 'cagr' in h:
+    if 'growth %' in h or "bachelor's+" in h or 'cagr' in h or 'change' in h:
         return PCT_FORMAT
+    if h in ('ipeds id', 'distance ed year'):
+        return '0'
     if 'completions per opening' in h:
         return RATIO_FORMAT
     if 'standard error' in h:
@@ -63,7 +69,7 @@ def _number_format_for(header: str) -> Optional[str]:
     if 'wage' in h or 'tuition' in h:
         return MONEY_FORMAT
     if any(k in h for k in ('openings', 'employment', 'completions', 'population',
-                            'pop 18', '# ', 'occupations counted', 'programs')):
+                            'pop 18', '# ', 'occupations counted', 'programs', 'average program')):
         return INT_FORMAT
     return None
 
@@ -110,6 +116,9 @@ _FORCE_TEXT_COLUMNS = frozenset({
     'Primary State', 'Award Level',
     'Occupation', 'Typical Entry Education (BLS)', 'Counted Toward Openings',
     'bls_education_entry', 'Reading',
+    'Program', 'Metro Area', 'Wage Area', 'Institution', 'Category',
+    'Volume vs Average', 'Growth vs Average', 'Distance Ed (latest year)',
+    'Distance Ed (any year)', 'Tuition Basis', 'Charges Year',
 })
 
 
@@ -200,6 +209,12 @@ def _write_disclosure(
         ('BLS Projections (national growth, openings)', vintage.get('projections', '')),
         ('CA EDD (California growth, openings)', vintage.get('edd', '')),
         ('Census ACS (state population)', vintage.get('census', '')),
+        *[(name, vintage[key]) for name, key in (
+            ('Metro projections', 'edd_regional'),
+            ('Metro wages', 'oews_metro'),
+            ('Distance education', 'distance_ed'),
+            ('Tuition', 'tuition'),
+        ) if vintage.get(key)],
         ('CIP-SOC crosswalk', vintage.get('crosswalk', '')),
         ('Wages and growth combined across occupations by', vintage.get('aggregation_label', '')),
         ('Openings', 'Summed across the occupations counted; whole jobs per year'),
@@ -316,7 +331,18 @@ def write_combined_workbook(
     # already plain-English columns).
     _write_df_to_sheet(wb, 'Saturation_by_CIP', dataset.get('saturation', pd.DataFrame()))
 
-    # 2g. Unmatched CIPs — filtered to user's CIPs if a filter is set.
+    # 2g. Optional layers — written only when they have rows.
+    for sheet, key in (
+        ('Growth_Categories', 'growth_categories'),
+        ('Program_Detail', 'program_detail'),
+        ('Metro_SoCal', 'metro_summary'),
+        ('Metro_by_Occupation', 'metro_occupations'),
+    ):
+        frame = dataset.get(key)
+        if frame is not None and not frame.empty:
+            _write_df_to_sheet(wb, sheet, frame)
+
+    # 2h. Unmatched CIPs — filtered to user's CIPs if a filter is set.
     unmatched_list = dataset.get('unmatched_filtered', labor['unmatched_cips'])
     unmatched_df = pd.DataFrame({
         'CIP Code': unmatched_list,

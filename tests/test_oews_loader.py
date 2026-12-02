@@ -157,13 +157,14 @@ def test_newest_release_is_picked() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         d = Path(tmp) / 'oews'
         d.mkdir()
-        for name in ('national_M2025_dl.xlsx', 'state_M2025_dl.xlsx',
-                     'national_M2026_dl.xlsx', 'state_M2026_dl.xlsx', 'MSA_M2026_dl.xlsx'):
+        for name in ('national_M2025_dl.xlsx', 'state_M2025_dl.xlsx', 'metro_M2025.parquet',
+                     'national_M2026_dl.xlsx', 'state_M2026_dl.xlsx', 'metro_M2026.parquet'):
             (d / name).write_bytes(b'')
         paths = oews.OEWSPaths.from_dir(Path(tmp))
         assert paths.national.name == 'national_M2026_dl.xlsx'
         assert paths.state.name == 'state_M2026_dl.xlsx'
-        assert paths.metro.name == 'MSA_M2026_dl.xlsx'
+        assert paths.metro.name == 'metro_M2026.parquet'
+        assert oews.vintage_from_path(paths.metro) == 'May 2026'
 
 
 def test_mismatched_releases_are_refused() -> None:

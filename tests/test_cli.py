@@ -54,6 +54,21 @@ def test_state_sub_filters() -> None:
     assert 0 < len(four_year) <= len(private)
 
 
+def test_new_selection_flags_parse() -> None:
+    parser = main_v2.build_arg_parser()
+    args = parser.parse_args(['--preset', 'apu_peers', '--cip', '51.2308', '--second-majors', '--brief'])
+    assert args.preset == 'apu_peers' and args.second_majors and args.brief
+    args = parser.parse_args(['--state', 'CA', '--control', '2', '3', '--iclevel', '1'])
+    assert args.control == [2, 3] and args.iclevel == [1]
+
+
+def test_sector_flags_accept_one_or_several() -> None:
+    meta = _metadata()
+    one = main_v2.filter_state_all_years('CA', meta, control=2)
+    many = main_v2.filter_state_all_years('CA', meta, control=[2, 3])
+    assert set(one['CONTROL']) == {2} and set(many['CONTROL']) == {2, 3} and len(many) > len(one)
+
+
 def test_soc_flags() -> None:
     cw = pd.DataFrame({
         'CIPCODE': ['51.2308', '51.2308', '51.3801'],

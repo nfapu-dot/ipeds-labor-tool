@@ -1,0 +1,17 @@
+# Peer presets: named sets of institutions that can be selected in one step
+# (web app: "Peer set"; command line: --preset <key>).
+#
+# unitid is the IPEDS institution ID. The name is for the reader of this file;
+# the tool shows the name from the IPEDS directory.
+presets:
+  - key: apu_peers
+    name: APU and peers
+    institutions:
+      - unitid: 109785
+        name: Azusa Pacific University
+      - unitid: 110361
+        name: California Baptist University
+      - unitid: 110097
+        name: Biola University
+      - unitid: 121309
+        name: Point Loma Nazarene University

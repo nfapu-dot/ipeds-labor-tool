@@ -10,14 +10,23 @@ Institution selection (combine as needed):
   --state <ABBR>             All institutions in the state that appear in any
                              loaded year (the same set the web app selects);
                              also the primary geography for the labor view
-  --control 1|2|3            Sub-filter for --state
-  --iclevel 1|2|3            Sub-filter for --state
+  --control 1|2|3 [...]      Sector filter for --state: 1 public, 2 private
+                             nonprofit, 3 private for-profit
+  --iclevel 1|2|3 [...]      Level filter for --state: 1 four-year, 2 two-year,
+                             3 less than two-year
   --unitids <id> [<id> ...]  Fixed list (overrides config/institutions.csv)
+  --preset <key>             A peer set from config/peer_presets.yaml
+                             (e.g. apu_peers)
+
+When every selected institution is in one state, that state is the labor
+geography; otherwise labor figures are for the U.S.
 
 Program filters:
   --cip <code> [<code> ...]  Override cip_filter.yaml cip_codes
   --awlevel <n> [<n> ...]    Override cip_filter.yaml award_levels
   --include-residual         Include CIP 99 aggregate-rollup rows
+  --second-majors            Add second majors to first majors (counts majors
+                             awarded, not graduates)
 
 Labor controls:
   --labor-mode flat|median|employment_weighted
@@ -29,6 +38,7 @@ Labor controls:
 
 Output:
   --output <dir>             Override output/reports/
+  --brief                    Also write a one-page Word brief per program
   --yes                      Never stop to ask a question (for scripts and tests)
   --verbose                  Verbose logging
 
@@ -49,6 +59,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from labor import aggregator as labor_aggregator  # noqa: E402
 from reports import combine as reports_combine  # noqa: E402
+from reports import selection as reports_selection  # noqa: E402
 from reports import writer as reports_writer  # noqa: E402
 from joiner import build_institution_metadata  # type: ignore[import-not-found]  # noqa: E402
 from resolver import (  # type: ignore[import-not-found]  # noqa: E402
@@ -76,14 +87,20 @@ def build_arg_parser() -> argparse.ArgumentParser:
     # Institution selection
     p.add_argument('--search', metavar='NAME')
     p.add_argument('--state', metavar='ABBR')
-    p.add_argument('--control', type=int, choices=[1, 2, 3])
-    p.add_argument('--iclevel', type=int, choices=[1, 2, 3])
+    p.add_argument('--control', type=int, nargs='+', choices=[1, 2, 3],
+                   help='Sector: 1 public, 2 private nonprofit, 3 private for-profit.')
+    p.add_argument('--iclevel', type=int, nargs='+', choices=[1, 2, 3],
+                   help='Level: 1 four-year, 2 two-year, 3 less than two-year.')
     p.add_argument('--unitids', nargs='+', type=int, metavar='UNITID')
+    p.add_argument('--preset', metavar='KEY',
+                   help='Peer set from config/peer_presets.yaml (e.g. apu_peers).')
 
     # Filters
     p.add_argument('--cip', nargs='+', metavar='CODE')
     p.add_argument('--awlevel', nargs='+', type=int, metavar='N')
     p.add_argument('--include-residual', action='store_true')
+    p.add_argument('--second-majors', action='store_true',
+                   help='Add second majors to first majors (counts majors, not graduates).')
 
     # Labor
     p.add_argument(
@@ -104,6 +121,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
     # Output
     p.add_argument('--output', metavar='DIR')
+    p.add_argument('--brief', action='store_true',
+                   help='Also write a one-page Word brief for each program in --cip.')
     p.add_argument(
         '--yes', '--no-prompt', dest='yes', action='store_true',
         help='Never stop to ask a question; answer yes to "continue?" checks.',
@@ -112,21 +131,20 @@ def build_arg_parser() -> argparse.ArgumentParser:
     return p
 
 
-def filter_state_all_years(
-    state: str, metadata, control: Optional[int] = None, iclevel: Optional[int] = None,
-):
+def filter_state_all_years(state: str, metadata, control=None, iclevel=None):
     """
     Institutions in `state` that appear in ANY loaded year (latest record per
     institution) — the same set the web app selects. Institutions that closed
     partway through the window stay in, so their earlier completions count and
     the selected trend is comparable with the national one.
     """
+    def _as_list(value):
+        if value is None:
+            return None
+        return [value] if isinstance(value, int) else list(value)
+
     df = metadata[metadata['STABBR'] == state.upper().strip()]
-    if control is not None:
-        df = df[df['CONTROL'] == control]
-    if iclevel is not None:
-        df = df[df['ICLEVEL'] == iclevel]
-    return df
+    return reports_selection.apply_sector(df, _as_list(control), _as_list(iclevel))
 
 
 def resolve_soc_include(
@@ -159,6 +177,12 @@ def _resolve_unitids(
     """
     unitids: set = set()
     primary_state: Optional[str] = None
+    metadata = build_institution_metadata(hd_dict)
+
+    if args.preset:
+        ids = reports_selection.preset_unitids(reports_selection.load_presets(project_root), args.preset)
+        unitids.update(ids)
+        console.print(f'[green]added {len(ids)} from peer set {args.preset!r}[/]')
 
     if args.search:
         matches = search_by_name(args.search, hd_dict, top_n=25)
@@ -173,15 +197,14 @@ def _resolve_unitids(
     if args.state:
         primary_state = args.state.upper()
         state_df = filter_state_all_years(
-            args.state, build_institution_metadata(hd_dict),
-            control=args.control, iclevel=args.iclevel,
+            args.state, metadata, control=args.control, iclevel=args.iclevel,
         )
         n = len(state_df)
         scope = primary_state
         if args.control:
-            scope += f' · CONTROL={args.control}'
+            scope += f' · control {args.control}'
         if args.iclevel:
-            scope += f' · ICLEVEL={args.iclevel}'
+            scope += f' · level {args.iclevel}'
         console.print(f'[cyan]state filter[/] {scope} → {n} institutions')
         if n == 0:
             console.print(f'[yellow]no institutions match {scope}[/]')
@@ -200,7 +223,7 @@ def _resolve_unitids(
                 print_closure_table(closure_df)
                 unitids.update(int(u) for u in closure_df['UNITID'])
 
-    if not unitids and not (args.search or args.state or args.unitids):
+    if not unitids and not (args.search or args.state or args.unitids or args.preset):
         institutions_csv = project_root / 'config' / 'institutions.csv'
         resolved, unmatched = resolve_fixed_list(None, institutions_csv, hd_dict)
         if not resolved.empty:
@@ -208,12 +231,18 @@ def _resolve_unitids(
         if unmatched:
             console.print(f'[yellow]institutions.csv UNITIDs not in latest HD: {unmatched}[/]')
 
-    if args.state and not args.search and not args.unitids:
+    # Without --state, use the one state every selected institution shares.
+    if primary_state is None:
+        primary_state = reports_selection.common_state(metadata, unitids)
+
+    if args.preset and not (args.search or args.state or args.unitids):
+        label = args.preset
+    elif args.state and not args.search and not args.unitids:
         label = args.state.upper()
         if args.control:
-            label += f'_ctrl{args.control}'
+            label += '_ctrl' + ''.join(str(c) for c in args.control)
         if args.iclevel:
-            label += f'_lvl{args.iclevel}'
+            label += '_lvl' + ''.join(str(c) for c in args.iclevel)
     elif args.search and not args.state and not args.unitids:
         label = 'search_' + ''.join(c if c.isalnum() else '_' for c in args.search)[:30]
     else:
@@ -275,6 +304,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         quiet=quiet,
         labor_sources=labor_sources,
         soc_include=soc_include,
+        second_majors=args.second_majors,
     )
 
     console.print(
@@ -287,6 +317,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     console.rule('[bold]write workbook[/]')
     output_dir = Path(args.output) if args.output else project_root / 'output' / 'reports'
     out_path = reports_writer.write_combined_workbook(dataset, output_dir)
+    if args.brief:
+        if not cip_codes:
+            console.print('[yellow]--brief needs --cip: a brief is written per program.[/]')
+        else:
+            from reports import brief as reports_brief
+            brief_path = reports_brief.write_brief(
+                dataset, out_path.with_name(out_path.stem.replace('IPEDS_Completions_COMBINED', 'Program_Brief') + '.docx'),
+            )
+            console.print(f'brief:  [cyan]{brief_path}[/]')
     console.rule('[bold green]done[/]')
     console.print(f'output: [cyan]{out_path}[/]')
     return 0

@@ -1,0 +1,31 @@
+{
+  "built": "2026-12-01",
+  "note": "Written by scripts/build_program_extras.py; do not edit by hand.",
+  "distance_ed": {
+    "source_files": [
+      "C2020DEP.zip",
+      "C2021DEP.zip",
+      "C2022DEP.zip",
+      "C2023DEP.zip",
+      "C2024DEP.zip",
+      "C2025DEP.zip"
+    ],
+    "years": [
+      2020,
+      2021,
+      2022,
+      2023,
+      2024,
+      2025
+    ],
+    "latest_year": 2025,
+    "rows": 319157,
+    "label": "NCES IPEDS Completions, distance education programs 2020\u20132025"
+  },
+  "tuition": {
+    "source_file": "IC2023_AY.zip",
+    "charges_year": "2023-24",
+    "rows": 3825,
+    "label": "NCES IPEDS Institutional Characteristics, 2023-24 charges"
+  }
+}

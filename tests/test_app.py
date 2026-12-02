@@ -115,7 +115,7 @@ def test_empty_rows_are_hidden_until_asked_for() -> None:
 
 def test_quick_picks_set_award_levels() -> None:
     at = _fresh(mode='state', st='CA', cip='51.2308')
-    picks = at.sidebar.button_group[0]
+    picks = [g for g in at.sidebar.button_group if g.label == 'Award level quick picks'][0]
     assert list(picks.options) == ["Bachelor's", "Master's", 'Doctoral'] or \
         [getattr(o, 'content', o) for o in picks.options] == ["Bachelor's", "Master's", 'Doctoral']
     picks.set_value(['Doctoral'])
@@ -158,6 +158,67 @@ def test_other_selection_modes_run() -> None:
     assert at.tabs
     at = _fresh(mode='state', st='CA,NV', cip='51.2308')
     assert at.tabs and any('California, Nevada' in c for c in _captions(at))
+
+
+def test_peer_set_mode() -> None:
+    at = _fresh(mode='peers', preset='apu_peers', cip='51.2308')
+    assert at.tabs, 'a peer-set link must run its report'
+    scope = [c for c in _captions(at) if 'APU and peers' in c]
+    assert scope, _captions(at)[:3]
+    head = [m.value for m in at.markdown if '<h2' in m.value][0]
+    assert 'institution' in head
+    # All four are in California, so labor figures are California's and the metro table appears.
+    assert any(m.label == 'Median wage, California' for m in at.metric)
+    assert any('Southern California metro areas' in h.value for h in at.subheader)
+    assert at.query_params['preset'] == ['apu_peers']
+    assert len(at.query_params['ids'][0].split(',')) == 4
+
+
+def test_sector_filter_narrows_the_selection() -> None:
+    everyone = _pt()
+    at = _fresh(mode='state', st='CA', cip='51.2308', sector='2')
+    assert any('private nonprofit only' in c for c in _captions(at))
+
+    def selected(app):
+        m = [m for m in app.metric if m.label.endswith('completions, selected')][0]
+        return int(m.value.replace(',', ''))
+
+    def national(app):
+        m = [m for m in app.metric if m.label.endswith('completions, national')][0]
+        return int(m.value.replace(',', ''))
+    assert 0 < selected(at) < selected(everyone)
+    assert national(at) == national(everyone), 'national figures cover every sector'
+    sector = [g for g in at.sidebar.button_group if g.label == 'Sector'][0]
+    assert len(sector.options) == 3
+
+
+def test_second_major_toggle() -> None:
+    first = _fresh(mode='state', st='CA', cip='45.0601', aw='5')
+    both = _fresh(mode='state', st='CA', cip='45.0601', aw='5', major2='1')
+
+    def national(app):
+        m = [m for m in app.metric if m.label.endswith('completions, national')][0]
+        return int(m.value.replace(',', ''))
+    assert national(both) > national(first)
+    assert any('first and second majors' in c for c in _captions(both))
+    assert both.query_params['major2'] == ['1']
+
+
+def test_phase4_tables_and_brief_download() -> None:
+    at = _pt()
+    heads = [h.value for h in at.subheader]
+    for wanted in ('Southern California metro areas', 'Size and growth against the average program',
+                   'Distance education and tuition'):
+        assert wanted in heads, (wanted, heads)
+    sources = [c for c in _captions(at) if c.startswith('Source:')]
+    assert any('CA EDD regional projections' in c for c in sources)
+    assert any('distance education programs' in c and 'charges' in c for c in sources)
+    # Still five tabs: the new content sits inside them.
+    assert len(at.tabs) == 5
+    source = (SRC / 'app_v2.py').read_text()
+    assert "'Download program brief (Word)'" in source
+    downloads = at.get('download_button')
+    assert len(downloads) == 2, 'workbook and brief'
 
 
 def test_program_with_no_occupation_link_says_so() -> None:

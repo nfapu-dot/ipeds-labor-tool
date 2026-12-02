@@ -24,6 +24,13 @@ Keys:
     aggregation_label      plain-language description of the mode
     checked                'YYYY-MM-DD' the releases were last compared with the publishers' pages ('' if never)
     disclosure             the footer sentence
+
+Present only when that layer is part of the report (added with add_layers):
+
+    edd_regional           'CA EDD regional projections 2023-2033'
+    oews_metro             'BLS OEWS May 2025 metropolitan areas'
+    distance_ed            'NCES IPEDS Completions, distance education programs 2020–2025'
+    tuition                'NCES IPEDS Institutional Characteristics, 2023-24 charges'
 """
 from __future__ import annotations
 
@@ -87,7 +94,10 @@ def build_disclosure(v: dict) -> str:
         v.get('oews_label'),
         v.get('projections'),
         v.get('edd'),
+        v.get('edd_regional'),
         v.get('census'),
+        v.get('distance_ed'),
+        v.get('tuition'),
         f"CIP-SOC crosswalk {v.get('crosswalk', '')}".strip(),
     ) if p]
     text = 'Source vintages: ' + '; '.join(parts) + '. '
@@ -145,16 +155,36 @@ def build_vintages(
     return v
 
 
-def with_completions(v: dict, start_year: int, end_year: int, provisional_years) -> dict:
-    """Return a copy with the completions vintage added and the footer rebuilt."""
+def with_completions(
+    v: dict, start_year: int, end_year: int, provisional_years, majors_note: str = '',
+) -> dict:
+    """
+    Return a copy with the completions vintage added and the footer rebuilt.
+    majors_note is appended when the counts are not first majors only.
+    """
     out = dict(v)
     label = f'IPEDS Completions {start_year}–{end_year}'
     prov = [y for y in (provisional_years or []) if start_year <= y <= end_year]
+    notes = []
     if prov:
-        label += f" ({', '.join(str(y) for y in prov)} provisional, subject to NCES revision)"
+        notes.append(f"{', '.join(str(y) for y in prov)} provisional, subject to NCES revision")
+    if majors_note:
+        notes.append(majors_note)
+    if notes:
+        label += f" ({'; '.join(notes)})"
     out['completions'] = label
     out['completions_end_year'] = end_year
     out['completions_provisional'] = prov
+    out['disclosure'] = build_disclosure(out)
+    return out
+
+
+def add_layers(v: dict, *layers: Optional[dict]) -> dict:
+    """Return a copy with optional layers' vintages merged in and the footer rebuilt."""
+    out = dict(v)
+    for layer in layers:
+        if layer:
+            out.update(layer)
     out['disclosure'] = build_disclosure(out)
     return out
 
@@ -168,6 +198,10 @@ def source_line(v: dict, *keys: str) -> str:
         'edd': v.get('edd', ''),
         'census': v.get('census', ''),
         'crosswalk': f"CIP-SOC crosswalk {v.get('crosswalk', '')}",
+        'edd_regional': v.get('edd_regional', ''),
+        'oews_metro': v.get('oews_metro', ''),
+        'distance_ed': v.get('distance_ed', ''),
+        'tuition': v.get('tuition', ''),
     }
     parts = [names[k] for k in keys if names.get(k)]
     return ('Source: ' + '; '.join(parts) + '.') if parts else ''
