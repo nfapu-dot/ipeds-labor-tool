@@ -158,12 +158,26 @@ def source_note(dataset: dict, facts: dict) -> str:
     text = 'Sources: ' + '; '.join(p for p in parts if p) + '. '
     text += (
         'Completions are awards conferred; "selected" refers to the institutions named above and '
-        '"national" to all U.S. institutions. Annual openings are summed across the linked '
-        'occupations counted and include all hires into those occupations, not only graduates of '
-        'this program. Wages and growth rates are combined across those occupations using '
-        f"{v.get('aggregation_label', 'an employment-weighted average')}. The sources cover "
-        'different years and should be read as levels, not compared year to year.'
+        '"national" to all U.S. institutions. '
     )
+    # Say how the labor figures were built — which depends on how many
+    # occupations are counted. With one, nothing is summed or combined.
+    occ = facts['occupations']
+    counted = occ[occ['Counted Toward Openings'] == labor_occupations.YES] if not occ.empty else occ
+    if len(counted) == 1:
+        name = str(counted['Occupation'].iloc[0]).lower()
+        text += (
+            f'Wages, growth and annual openings are those of the one occupation counted, {name}. '
+            'Openings include all hires into that occupation, not only graduates of this program. '
+        )
+    else:
+        text += (
+            'Annual openings are summed across the linked occupations counted and include all '
+            'hires into those occupations, not only graduates of this program. Wages and growth '
+            'rates are combined across those occupations using '
+            f"{v.get('aggregation_label', 'an employment-weighted average')}. "
+        )
+    text += 'The sources cover different years and should be read as levels, not compared year to year.'
     return text
 
 

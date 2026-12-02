@@ -142,6 +142,9 @@ def test_share_link_carries_the_filters() -> None:
     both = [m for m in at.metric if m.label.startswith('Job openings')][0]
     assert int(openings.value.replace(',', '')) < int(both.value.replace(',', ''))
     assert any('copy the page address' in c for c in _captions(at2))
+    # One occupation counted: the Labor tab says the figures are that occupation's own.
+    assert any("that occupation's own" in c for c in _captions(at2))
+    assert any('openings are added up' in c for c in _captions(at))
 
 
 def test_labor_data_is_loaded_at_startup() -> None:

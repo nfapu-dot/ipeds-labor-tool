@@ -138,6 +138,18 @@ def test_source_note_names_the_loaded_releases() -> None:
     assert note in _text(_doc())
 
 
+def test_source_note_describes_one_counted_occupation_plainly() -> None:
+    """With one occupation counted nothing is averaged or summed, and the note must say so."""
+    ds = _dataset(soc_include=('29-1123',))
+    note = brief.source_note(ds, brief.program_facts(ds, '51.2308'))
+    assert 'those of the one occupation counted, physical therapists' in note
+    assert 'average' not in note and 'summed' not in note and 'combined' not in note
+    assert note in _text(_doc(soc_include=('29-1123',)))
+    # Two occupations counted: the summed-and-combined wording still applies.
+    both = brief.source_note(_dataset(), brief.program_facts(_dataset(), '51.2308'))
+    assert 'summed across the linked occupations counted' in both and 'employment-weighted average' in both
+
+
 def test_metro_table_and_shared_wage_note_for_california() -> None:
     doc = _doc()
     metro = [t for t in doc.tables if t.rows[0].cells[0].text == 'Metro Area']

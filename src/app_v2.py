@@ -891,11 +891,13 @@ def render_labor_tab(dataset: dict, selections: dict) -> None:
         return
 
     st.subheader('Growth and openings')
-    st.caption(
-        'One row for the U.S. and one for the selected state. Wages and growth are combined '
-        f'across the counted occupations using {vintage.get("aggregation_label", "")}; openings '
-        'are added up.'
-    )
+    # With one occupation counted there is nothing to combine or add up.
+    if go['Occupations Counted'].max() == 1:
+        method = "One occupation is counted, so wages, growth and openings are that occupation's own."
+    else:
+        method = ('Wages and growth are combined across the counted occupations using '
+                  f'{vintage.get("aggregation_label", "")}; openings are added up.')
+    st.caption('One row for the U.S. and one for the selected state. ' + method)
     show_table(
         go, {
             'Projected 10-yr Growth %': '{:+.1%}', 'Annual Openings': '{:,.0f}',
