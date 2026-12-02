@@ -137,5 +137,22 @@ def test_share_link_leaves_out_defaults_and_keeps_none_distinct_from_empty() -> 
     assert none_counted['soc'] == '-' and summary.decode_params(none_counted)['soc_include'] == []
 
 
+def test_summary_tables_are_worked_out_once_per_report() -> None:
+    """The page asks for these on every click; the report keeps the first answer."""
+    ds = _dataset(cips=('51.2308', '51.3801'))
+    first = summary.growth_openings_rows(ds)
+    bp = summary.by_program(ds)
+    assert set(ds['_summary_tables']) == {'growth_openings_rows', 'by_program'}
+    again = summary.growth_openings_rows(ds)
+    pd.testing.assert_frame_equal(first, again)
+    # Each caller gets its own copy, so changing one does not change the next.
+    again.loc[:, 'Annual Openings'] = -1
+    pd.testing.assert_frame_equal(first, summary.growth_openings_rows(ds))
+    pd.testing.assert_frame_equal(bp, summary.by_program(ds))
+    # A different report has its own tables.
+    other = summary.growth_openings_rows(_dataset(cips=('51.2308',)))
+    assert len(other) < len(first)
+
+
 if __name__ == '__main__':
     sys.exit(run_all(globals()))

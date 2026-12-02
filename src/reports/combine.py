@@ -31,6 +31,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Dict, List, Optional
 
+import numpy as np
 import pandas as pd
 
 # Completions engine modules (flat layout under src/)
@@ -672,43 +673,47 @@ def augment_market_view_long(
     title_map = dict(zip(out['CIPCODE'], out['CIP Title']))
     key_pairs = out[['CIPCODE', 'Award Level']].drop_duplicates()
 
+    # One pass for every program, not one calculation per row: a statewide
+    # report has some 10,000 program x award-level pairs.
+    keys = key_pairs.reset_index(drop=True)
+    lookup = pd.DataFrame({
+        'CIPCODE': keys['CIPCODE'],
+        'AWLEVEL': pd.to_numeric(keys['Award Level'], errors='coerce'),
+    })
     rep = reported_wide.copy()
     if not rep.empty:
         rep['AWLEVEL'] = pd.to_numeric(rep['AWLEVEL'], errors='coerce')
-        rep_lookup = rep.set_index(['CIPCODE', 'AWLEVEL'])
+        matched = lookup.merge(rep, on=['CIPCODE', 'AWLEVEL'], how='left')
     else:
-        rep_lookup = None
+        matched = lookup
+    # A pair with no award level has no reported count (a blank never matches).
+    no_level = lookup['AWLEVEL'].isna().to_numpy()
 
-    new_rows: List[dict] = []
-    for cip, awl in key_pairs.itertuples(index=False):
-        awl_num = pd.to_numeric(awl, errors='coerce')
-        rep_row = None
-        if rep_lookup is not None and (cip, awl_num) in rep_lookup.index:
-            rep_row = rep_lookup.loc[(cip, awl_num)]
-        for geo_label, prefix in (('Selected', 'REPORTED_SEL_'), ('National', 'REPORTED_NAT_')):
-            rec: Dict[str, object] = {
-                'CIPCODE': cip,
-                'CIP Title': title_map.get(cip),
-                'Award Level': awl,
-                'Geography': geo_label,
-                'Metric': METRIC_ALL_REPORTED,
-            }
-            for y in years:
-                rec[str(y)] = (
-                    rep_row.get(f'{prefix}{y}') if rep_row is not None else None
-                )
-            start_v = rec.get(str(start_year))
-            end_v = rec.get(str(end_year))
-            cagr, flag = vec_cagr(
-                pd.Series([start_v], dtype='float64'),
-                pd.Series([end_v], dtype='float64'),
-                n_periods,
-            )
-            rec['CAGR'] = cagr.iloc[0]
-            rec['Flag'] = flag.iloc[0]
-            new_rows.append(rec)
+    blocks: List[pd.DataFrame] = []
+    for geo_label, prefix in (('Selected', 'REPORTED_SEL_'), ('National', 'REPORTED_NAT_')):
+        block = pd.DataFrame({
+            'CIPCODE': keys['CIPCODE'],
+            'CIP Title': keys['CIPCODE'].map(title_map),
+            'Award Level': keys['Award Level'],
+            'Geography': geo_label,
+            'Metric': METRIC_ALL_REPORTED,
+        })
+        for y in years:
+            col = f'{prefix}{y}'
+            if col in matched.columns:
+                counts = matched[col].reset_index(drop=True)
+                if no_level.any():
+                    counts = counts.astype(float).mask(no_level)
+            else:
+                counts = pd.Series(np.nan, index=keys.index, dtype=float)
+            block[str(y)] = counts
+        block['CAGR'], block['Flag'] = vec_cagr(
+            block[str(start_year)], block[str(end_year)], n_periods,
+        )
+        blocks.append(block)
+    new_rows = pd.concat(blocks, ignore_index=True)
 
-    augmented = pd.concat([out, pd.DataFrame(new_rows)], ignore_index=True)
+    augmented = pd.concat([out, new_rows], ignore_index=True)
 
     # Stable grouped ordering.
     geo_order = {'Selected': 0, 'National': 1}

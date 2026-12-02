@@ -281,6 +281,116 @@ def test_each_workbook_is_written_in_its_own_folder() -> None:
     assert not leftovers, leftovers
 
 
+def _app_module():
+    import importlib
+    return importlib.import_module('app_v2')
+
+
+class _Env:
+    """Set environment values for one block and put the old ones back after."""
+    def __init__(self, **values):
+        self.values = values
+
+    def __enter__(self):
+        import os
+        self.old = {k: os.environ.get(k) for k in self.values}
+        os.environ.update(self.values)
+
+    def __exit__(self, *exc):
+        import os
+        for k, v in self.old.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
+def test_long_tables_keep_their_number_formats() -> None:
+    """A table too long to format cell by cell still shows %, $ and thousands separators."""
+    import pandas as pd
+    app = _app_module()
+    df = pd.DataFrame({
+        'Program': ['A', 'B', None], 'Note': ['x', None, 'z'],
+        'Growth': [0.0558, -0.037, None], 'Openings': [6200.0, None, 78800.0],
+        'Wage': [142721.4, 104821.0, None], 'Ratio': [0.426, 1.5, None],
+        '2025': pd.array([34, None, 7], dtype='object'),
+    })
+    formats = {'Growth': app.FMT_PCT, 'Openings': app.FMT_COUNT, 'Wage': app.FMT_MONEY,
+               'Ratio': app.FMT_RATIO, '2025': app._fmt_int_blank}
+    shown, config = app.long_table(df, formats, app.pinned_columns(df, 1))
+    # Growth is held in percentage points so the table prints "+5.6%" and "-3.7%".
+    assert [round(v, 2) for v in shown['Growth'][:2]] == [5.58, -3.7] and pd.isna(shown['Growth'][2])
+    assert config['Growth']['type_config']['format'] == '%+.1f%%'
+    def fmt(col):
+        return config[col]['type_config']['format'], config[col]['type_config']['step']
+    assert fmt('Openings') == ('localized', 1) and fmt('2025') == ('localized', 1)
+    assert fmt('Wage') == ('dollar', 1) and fmt('Ratio') == ('localized', 0.01)
+    # Counts stay numbers (so the column still sorts as numbers); blanks stay blank.
+    assert shown['2025'].tolist()[0] == 34.0 and pd.isna(shown['2025'][1])
+    assert shown['Openings'].tolist()[0] == 6200.0
+    # A missing text cell is an empty cell, and the first column is still frozen.
+    assert shown['Note'].tolist() == ['x', '', 'z'] and config['Program']['pinned'] is True
+    # The original frame is untouched.
+    assert df['Growth'][0] == 0.0558
+    # The old notice that formatting was switched off is gone.
+    assert 'formatting is off' not in (SRC / 'app_v2.py').read_text()
+
+
+def test_every_number_column_has_a_format() -> None:
+    """
+    Strict mode stops the page if any table shows a number column with no
+    format chosen. Run with tables at their usual size and again with every
+    table forced down the long-table path.
+    """
+    app = _app_module()
+    import pandas as pd
+    assert app.unformatted_number_columns(
+        pd.DataFrame({'IPEDS ID': [1], 'Growth': [0.1], 'Name': ['x'], 'Wage': [1.0]}), {'Wage': app.FMT_MONEY},
+    ) == ['Growth']
+    for rows in ('2000', '3'):
+        with _Env(IPEDS_STRICT_TABLES='1', IPEDS_LONG_TABLE_ROWS=rows):
+            for params in (dict(mode='state', st='CA', cip='51.2308'),
+                           dict(mode='state', st='TX', cip='51.3801,52.0201'),
+                           dict(mode='national', cip='51.2308')):
+                at = _fresh(**params)
+                assert at.tabs and len(at.dataframe) >= 10, (rows, params)
+
+
+def test_program_with_no_title_is_labelled() -> None:
+    import pandas as pd
+    app = _app_module()
+    out = app.label_untitled_programs(pd.DataFrame({'CIP Code': ['49.0109', '51.2308'], 'Program': [None, 'PT']}))
+    assert out['Program'].tolist() == [app.NO_TITLE, 'PT']
+    same = pd.DataFrame({'Program': ['PT']})
+    assert app.label_untitled_programs(same) is same
+
+
+def test_very_large_report_prepares_its_workbook_on_request() -> None:
+    """The report shows first; the workbook is written only when asked for."""
+    with _Env(IPEDS_WORKBOOK_ON_REQUEST_ROWS='10'):
+        at = _fresh(mode='state', st='CA', cip='51.2308')
+        assert at.tabs, 'the report is on screen'
+        labels = [d.label for d in at.get('download_button')]
+        assert labels == ['Download program brief (Word)'], labels
+        prepare = [b for b in at.button if b.label == 'Prepare Excel workbook']
+        assert len(prepare) == 1
+        prepare[0].click().run()
+        assert not at.exception, [str(e.value)[:300] for e in at.exception]
+        labels = [d.label for d in at.get('download_button')]
+        assert 'Download Excel workbook' in labels and len(labels) == 2, labels
+        assert not [b for b in at.button if b.label == 'Prepare Excel workbook']
+    # An ordinary report gets its workbook straight away.
+    assert 'Download Excel workbook' in [d.label for d in _pt().get('download_button')]
+    assert not [b for b in _pt().button if b.label == 'Prepare Excel workbook']
+
+
+def test_brief_file_name_carries_the_report_label() -> None:
+    import re
+    app = _app_module()
+    assert re.fullmatch(r'Program_Brief_CA_\d{8}_\d{6}\.docx', app.brief_file_name('CA'))
+    assert app.brief_file_name('').startswith('Program_Brief_custom_')
+
+
 def test_program_with_no_occupation_link_says_so() -> None:
     at = _fresh(mode='state', st='CA', cip='01.0508')
     assert not at.exception

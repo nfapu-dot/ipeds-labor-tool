@@ -223,6 +223,61 @@ def test_market_view_has_reported_program_rows() -> None:
     assert rep >= deg > 0, (rep, deg)
 
 
+def test_reported_program_rows_are_built_in_one_pass_with_the_same_growth() -> None:
+    """
+    The "institutions reporting the program" rows are built for every program
+    at once. Each row's growth rate and flag must be what the growth formula
+    gives for that row alone, and a program with no count gets blank cells.
+    """
+    import numpy as np
+    from aggregator import vec_cagr
+    from reports import combine
+    base = pd.DataFrame({
+        'CIPCODE': ['51.2308', '51.2308', '52.0201', '52.0201', '11.0701', '11.0701'],
+        'CIP Title': ['PT', 'PT', 'Business', 'Business', 'CS', 'CS'],
+        'Award Level': [18, 18, 5, 5, 7, 7],
+        'Geography': ['Selected', 'National'] * 3,
+        'Metric': ['Completions'] * 6,
+        '2020': [10, 100, 5, 50, 1, 9], '2021': [11, 110, 6, 60, 2, 8],
+        'CAGR': [0.1] * 6, 'Flag': ['OK'] * 6,
+    })
+    reported = pd.DataFrame({
+        'CIPCODE': ['51.2308', '52.0201'], 'AWLEVEL': [18, 5],
+        'REPORTED_SEL_2020': [3, 0], 'REPORTED_SEL_2021': [4, 2],
+        'REPORTED_NAT_2020': [40, 7], 'REPORTED_NAT_2021': [30, np.nan],
+    })
+    out = combine.augment_market_view_long(
+        market_view_long=base, reported_wide=reported, start_year=2020, end_year=2021)
+    assert list(out.columns) == list(base.columns) and len(out) == 12
+    new = out[out['Metric'] == combine.METRIC_ALL_REPORTED]
+    assert len(new) == 6 and set(new['Geography']) == {'Selected', 'National'}
+    for _, r in new.iterrows():
+        cagr, flag = vec_cagr(pd.Series([r['2020']], dtype='float64'), pd.Series([r['2021']], dtype='float64'), 1)
+        assert flag.iloc[0] == r['Flag'], r.to_dict()
+        assert (pd.isna(cagr.iloc[0]) and pd.isna(r['CAGR'])) or cagr.iloc[0] == r['CAGR'], r.to_dict()
+    pt = new[(new['CIPCODE'] == '51.2308')].set_index('Geography')
+    assert pt.loc['Selected', '2021'] == 4 and abs(pt.loc['Selected', 'CAGR'] - (4 / 3 - 1)) < 1e-12
+    assert pt.loc['National', 'CAGR'] == -0.25 and pt.loc['National', 'CIP Title'] == 'PT'
+    # No reported count for 11.0701: blank years, blank growth, flagged as missing data.
+    cs = new[new['CIPCODE'] == '11.0701']
+    assert cs[['2020', '2021', 'CAGR']].isna().all().all() and set(cs['Flag']) == {'Missing Data'}
+    # Each program's rows stay together: selected first, then national.
+    order = out[out['CIPCODE'] == '51.2308'][['Geography', 'Metric']].values.tolist()
+    assert order == [['Selected', 'Completions'], ['Selected', combine.METRIC_ALL_REPORTED],
+                     ['National', 'Completions'], ['National', combine.METRIC_ALL_REPORTED]], order
+
+
+def test_workbook_is_saved_once() -> None:
+    """The combined workbook is assembled in memory and written a single time."""
+    source = (SRC / 'reports' / 'writer.py').read_text()
+    assert 'load_workbook' not in source and source.count('wb.save(') == 1
+    import inspect
+    import reporter
+    # The completions engine still offers the one-call form, built from the same two steps.
+    body = inspect.getsource(reporter.build_workbook)
+    assert 'assemble_workbook(' in body and 'workbook_path(' in body and 'wb.save(out_path)' in body
+
+
 def test_saturation_sheet_present_and_sane() -> None:
     sat = _sheet(MAIN_ARGS, 'Saturation_by_CIP', dtype={'CIP Code': str})
     for col in ('CIP Code', 'CIP Title', 'Geography', 'Annual Completions', 'Annual Openings',

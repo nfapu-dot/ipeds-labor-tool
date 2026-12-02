@@ -80,6 +80,13 @@ the link rebuilds the same report.
 **Downloads.** *Download Excel workbook* always. *Download program brief (Word)* when 1 to 12
 programs are chosen: one page per program in APU brand style.
 
+**Very large reports** (no program chosen, or thousands of rows) appear in a few seconds, and
+the button reads *Prepare Excel workbook*: the workbook is written only when you ask, because
+writing it takes longer than building the report (about half a minute for a whole state).
+Tables with more than 2,000 rows keep their number formats but lose the colour shading on
+growth rates; the workbook keeps the shading. An empty number cell shows a grey "None",
+which is how the table marks a blank.
+
 ---
 
 ## What is in the workbook

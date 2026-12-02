@@ -254,5 +254,29 @@ def _run_all() -> int:
     return 0
 
 
+def test_fast_rollup_matches_the_group_by_group_definition() -> None:
+    """
+    `_aggregate_all_groups` exists for speed; `_aggregate_group` is the
+    definition. Every figure must agree exactly, for every program, in both
+    ways of combining occupations.
+    """
+    d = _data()
+    long_df = aggregator._build_long_frame(
+        d['cw'], d['oews'], d['proj'], d['edd'], d['cens'], states=('US', 'CA', 'TX'),
+    )
+    nat = d['oews'][d['oews']['area_kind'] == 'national']
+    weights = nat.groupby('SOCCode')['tot_emp'].first()
+    for mode, sample in ((aggregator.MODE_WEIGHTED, long_df),
+                         (aggregator.MODE_MEDIAN, long_df[long_df['CIPCODE'].str.startswith(('51.', '52.'))])):
+        reference = pd.DataFrame([
+            aggregator._aggregate_group(g, mode=mode, weight_lookup=weights, cipcode=cip, prim_state=state)
+            for (cip, state), g in sample.groupby(['CIPCODE', 'PRIM_STATE'], dropna=False, sort=False)
+        ])
+        fast = pd.DataFrame(aggregator._aggregate_all_groups(sample, mode=mode, weight_lookup=weights))
+        assert len(fast) > 300, len(fast)
+        pd.testing.assert_frame_equal(fast, reference, check_exact=True)
+    assert aggregator._aggregate_all_groups(long_df.iloc[0:0], mode=aggregator.MODE_WEIGHTED, weight_lookup=weights) == []
+
+
 if __name__ == '__main__':
     sys.exit(_run_all())

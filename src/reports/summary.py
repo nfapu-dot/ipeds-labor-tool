@@ -14,6 +14,7 @@ returns. No Streamlit here, so everything can be tested directly.
 """
 from __future__ import annotations
 
+import functools
 from typing import Dict, Iterable, List, Optional, Tuple
 
 import pandas as pd
@@ -140,6 +141,22 @@ def _get(row: Optional[pd.Series], col: str) -> float:
     return float(row[col])
 
 
+def _once_per_report(fn):
+    """
+    Work a table out once per report and keep it with the report. The page
+    asks for these tables every time anything on it is clicked, and on a
+    statewide report each takes a second or more to rebuild.
+    """
+    @functools.wraps(fn)
+    def wrapper(dataset: dict) -> pd.DataFrame:
+        kept = dataset.setdefault('_summary_tables', {})
+        if fn.__name__ not in kept:
+            kept[fn.__name__] = fn(dataset)
+        return kept[fn.__name__].copy()
+    return wrapper
+
+
+@_once_per_report
 def growth_openings_rows(dataset: dict) -> pd.DataFrame:
     """
     One national row and (when one state is selected) one state row per
@@ -184,6 +201,7 @@ def growth_openings_rows(dataset: dict) -> pd.DataFrame:
     return pd.DataFrame(rows, columns=cols)
 
 
+@_once_per_report
 def by_program(dataset: dict) -> pd.DataFrame:
     """
     One row per program (award levels in the filter summed): latest-year

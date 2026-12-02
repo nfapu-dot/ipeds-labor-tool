@@ -14,6 +14,7 @@ Every source year shown on screen comes from the vintage list
 """
 from __future__ import annotations
 
+import datetime
 import json
 import os
 import shutil
@@ -29,8 +30,29 @@ import streamlit as st
 # Bump pandas Styler cell cap.
 pd.set_option('styler.render.max_elements', 5_000_000)
 
-# Above this row count, skip per-cell Styler formatting (too slow to render).
-STYLER_ROW_THRESHOLD = 2000
+# Above this row count the table's numbers are formatted by the table itself
+# rather than cell by cell in Python (which takes seconds on a long table and
+# is repeated on every click). The reader sees the same formats either way.
+STYLER_ROW_THRESHOLD = int(os.environ.get('IPEDS_LONG_TABLE_ROWS') or 2000)
+
+# A report with more table rows than this gets its Excel workbook only when
+# asked for: the workbook takes far longer to write than the report to build.
+# (Rows = institution-by-program rows plus Market rows. A report with no
+# program chosen is always over the line, because its Market table covers
+# every program in the country.)
+WORKBOOK_ON_REQUEST_ROWS = int(os.environ.get('IPEDS_WORKBOOK_ON_REQUEST_ROWS') or 5000)
+
+# The number formats used in every table.
+FMT_COUNT = '{:,.0f}'    # 1,647
+FMT_MONEY = '${:,.0f}'   # $142,721
+FMT_PCT = '{:+.1%}'      # +22.9%
+FMT_RATIO = '{:,.2f}'    # 0.43
+
+# Shown where a program code has no title in the NCES crosswalk.
+NO_TITLE = 'Title not in the NCES crosswalk'
+
+# Number columns that are labels, not quantities: shown exactly as stored.
+PLAIN_NUMBER_COLUMNS = frozenset({'IPEDS ID'})
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT / 'src'))
@@ -548,6 +570,56 @@ def pinned_columns(df: pd.DataFrame, pin: int) -> dict:
     return {col: st.column_config.Column(pinned=True) for col in list(df.columns)[:pin]}
 
 
+def unformatted_number_columns(df: pd.DataFrame, formats: dict) -> List[str]:
+    """Number columns with no format chosen for them (they would show raw, e.g. 0.0558)."""
+    return [
+        c for c in df.columns
+        if pd.api.types.is_numeric_dtype(df[c]) and not pd.api.types.is_bool_dtype(df[c])
+        and c not in formats and c not in PLAIN_NUMBER_COLUMNS
+    ]
+
+
+def label_untitled_programs(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    A program code NCES added after the crosswalk was published has no title
+    there (49.0109 is one). Say so in the Program column rather than leave the
+    name blank.
+    """
+    if 'Program' in df.columns and df['Program'].isna().any():
+        return df.assign(Program=df['Program'].where(df['Program'].notna(), NO_TITLE))
+    return df
+
+
+def long_table(df: pd.DataFrame, formats: dict, config: dict) -> Tuple[pd.DataFrame, dict]:
+    """
+    A long table made ready for the table's own number formatting: the frame to
+    show and its column settings. Percent columns are scaled to percentage
+    points so the table can print them with a sign and a % mark; everything
+    else keeps its value. Missing values show as blank cells.
+    """
+    out = df.copy()
+    config = dict(config)
+    for col, spec in formats.items():
+        values = pd.to_numeric(out[col], errors='coerce').astype(float)
+        pinned = True if col in config else None
+        if spec == FMT_PCT:
+            out[col] = values * 100
+            config[col] = st.column_config.NumberColumn(format='%+.1f%%', pinned=pinned)
+        elif spec == FMT_MONEY:
+            out[col] = values
+            config[col] = st.column_config.NumberColumn(format='dollar', step=1, pinned=pinned)
+        elif spec == FMT_RATIO:
+            out[col] = values
+            config[col] = st.column_config.NumberColumn(format='localized', step=0.01, pinned=pinned)
+        else:   # FMT_COUNT and _fmt_int_blank: whole numbers with thousands separators
+            out[col] = values
+            config[col] = st.column_config.NumberColumn(format='localized', step=1, pinned=pinned)
+    for col in out.columns:
+        if col not in formats and out[col].dtype == object and out[col].isna().any():
+            out[col] = out[col].where(out[col].notna(), '')
+    return out, config
+
+
 def show_table(
     df: pd.DataFrame,
     formats: Optional[dict] = None,
@@ -562,10 +634,18 @@ def show_table(
     formatted, and the source and vintage on the line beneath it.
     """
     formats = {k: v for k, v in (formats or {}).items() if k in df.columns}
+    df = label_untitled_programs(df)
+    raw = unformatted_number_columns(df, formats)
+    if raw and os.environ.get('IPEDS_STRICT_TABLES'):
+        # The tests switch this on, so a new number column cannot ship unformatted.
+        raise AssertionError(f'number columns with no format: {raw}')
     config = pinned_columns(df, pin)
     if len(df) > STYLER_ROW_THRESHOLD:
-        st.dataframe(df, hide_index=True, width='stretch', column_config=config, key=key)
-        st.caption(f'{len(df):,} rows — number formatting is off at this size. The Excel workbook keeps it.')
+        shown, config = long_table(df, formats, config)
+        st.dataframe(shown, hide_index=True, width='stretch', column_config=config, key=key)
+        if cagr_fill:
+            st.caption('Colour shading of growth rates is off for a table this long. '
+                       'The Excel workbook keeps it.')
     else:
         sty = df.style.format(formats, na_rep='')
         if cagr_fill:
@@ -1019,7 +1099,7 @@ def render_labor_tab(dataset: dict, selections: dict) -> None:
                 return f'{v:,.0f}'
             long['Value'] = long.apply(_fmt, axis=1)
             long = long.rename(columns={'CIP Title': 'Program', '# Linked SOCs': 'Occupations Counted'})
-            show_table(long, pin=2,
+            show_table(long, {'Occupations Counted': FMT_COUNT}, pin=2,
                        source=labor_vintages.source_line(vintage, 'oews', 'projections', *edd_key))
 
 
@@ -1150,6 +1230,54 @@ def scope_text(selections: dict, maps: dict) -> str:
     return text
 
 
+def brief_file_name(label: str) -> str:
+    """File name for the Word brief: the report's label and the time, like the workbook's."""
+    safe = ''.join(c if c.isalnum() else '_' for c in (label or '')).strip('_') or 'custom'
+    return f"Program_Brief_{safe}_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}.docx"
+
+
+@st.fragment
+def render_downloads(key: str, selections: dict, scope: str, report_rows: int) -> None:
+    """
+    The download row. It is a section of its own, so preparing a workbook
+    redraws this row only and leaves the report on screen.
+
+    An ordinary report gets its workbook straight away. A very large one is
+    shown first and its workbook is prepared when asked for, because writing it
+    takes much longer than building the report.
+    """
+    left, middle, right = st.columns([1, 1, 2])
+    slot = left.empty()
+    on_request = report_rows > WORKBOOK_ON_REQUEST_ROWS
+    wanted = (not on_request) or st.session_state.get('_workbook_for') == key
+    if not wanted:
+        if slot.button('Prepare Excel workbook', width='stretch', key='w_prepare_xlsx',
+                       help='A report this large takes a minute or two to write as a workbook.'):
+            st.session_state['_workbook_for'] = key
+            wanted = True
+    if wanted:
+        with slot.container():
+            with st.spinner('Preparing the Excel workbook…'):
+                file_name, data = cached_workbook(key)
+        slot.download_button(
+            'Download Excel workbook', data=data, file_name=file_name,
+            mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            width='stretch', key='w_download_xlsx',
+        )
+    n_cips = len(selections.get('cip_codes') or [])
+    if 1 <= n_cips <= BRIEF_MAX_PROGRAMS:
+        middle.download_button(
+            'Download program brief (Word)', data=cached_brief(key, scope.split(' · ')[0]),
+            file_name=brief_file_name(cached_dataset(key)['label']),
+            mime='application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+            width='stretch', key='w_download_brief',
+            help='One page per program, in APU brand style.',
+        )
+    else:
+        middle.caption(f'Choose 1 to {BRIEF_MAX_PROGRAMS} programs to get a one-page Word brief for each.')
+    right.caption('To share this report, copy the page address. It carries your filters.')
+
+
 def render_results(selections: dict, maps: dict) -> None:
     key = _selection_key(selections)
     if selections['mode'] == 'national' and not selections['cip_codes']:
@@ -1172,27 +1300,9 @@ def render_results(selections: dict, maps: dict) -> None:
     )
     st.caption(scope_text(selections, maps))
 
-    with st.spinner('Preparing the Excel workbook…'):
-        file_name, data = cached_workbook(key)
-    left, middle, right = st.columns([1, 1, 2])
-    left.download_button(
-        'Download Excel workbook', data=data, file_name=file_name,
-        mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-        width='stretch', key='w_download_xlsx',
-    )
-    n_cips = len(selections.get('cip_codes') or [])
-    if 1 <= n_cips <= BRIEF_MAX_PROGRAMS:
-        where = scope_text(selections, maps).split(' · ')[0]
-        middle.download_button(
-            'Download program brief (Word)', data=cached_brief(key, where),
-            file_name=file_name.replace('IPEDS_Completions_COMBINED', 'Program_Brief').replace('.xlsx', '.docx'),
-            mime='application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-            width='stretch', key='w_download_brief',
-            help='One page per program, in APU brand style.',
-        )
-    else:
-        middle.caption(f'Choose 1 to {BRIEF_MAX_PROGRAMS} programs to get a one-page Word brief for each.')
-    right.caption('To share this report, copy the page address. It carries your filters.')
+    report_rows = len(dataset['completions']['cagr_df']) + len(
+        dataset.get('market_view_long_augmented', dataset['completions']['market_view_long']))
+    render_downloads(key, selections, scope_text(selections, maps), report_rows)
 
     tabs = st.tabs(TAB_NAMES)
     with tabs[0]:

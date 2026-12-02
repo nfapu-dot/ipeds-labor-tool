@@ -1,9 +1,9 @@
 """
 reports.writer — Excel writer for the combined workbook.
 
-Strategy: call the completions engine's reporter.build_workbook to write the
-completions sheets first (reusing its styling and column conventions), then
-append the labor sheets via openpyxl.
+Strategy: have the completions engine assemble its sheets in memory
+(reporter.assemble_workbook, so its styling and column conventions are
+reused), add the labor sheets to the same workbook, and save once.
 
 Sheets appended:
   Labor_View_Long          One row per program × geography × source × metric
@@ -29,13 +29,12 @@ from pathlib import Path
 from typing import Optional
 
 import pandas as pd
-from openpyxl import load_workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.worksheet import Worksheet
 
 # The completions engine's reporter writes the completions sheets.
-from reporter import AWLEVEL_LABELS, build_workbook  # type: ignore[import-not-found]
+from reporter import AWLEVEL_LABELS, assemble_workbook, workbook_path  # type: ignore[import-not-found]
 
 from labor import occupations as labor_occupations
 from reports.labels import rename_for_display
@@ -147,11 +146,10 @@ def _write_df_to_sheet(wb, sheet_name: str, df: pd.DataFrame) -> None:
         if col in _FORCE_TEXT_COLUMNS
     }
     # Data rows
-    for _, row in df.iterrows():
-        ws.append([
-            (None if pd.isna(v) else v)
-            for v in row.tolist()
-        ])
+    # df.values.tolist() gives each row exactly as df.iterrows() + tolist()
+    # did, without building a Series per row.
+    for row in df.values.tolist():
+        ws.append([(None if pd.isna(v) else v) for v in row])
     # Apply text format to the force-text columns so Excel + pandas-on-read
     # treat them as strings. number_format='@' is openpyxl's text format.
     if text_col_idxs:
@@ -273,9 +271,8 @@ def write_combined_workbook(
     market_view_for_excel = dataset.get(
         'market_view_long_augmented', completions['market_view_long'],
     )
-    out_path = build_workbook(
-        output_dir=output_dir,
-        label=combined_label,
+    out_path = workbook_path(output_dir, combined_label)
+    wb = assemble_workbook(
         institutions_df=completions['institutions_view'],
         completions_by_year=completions['filtered'],
         cagr_df=completions['cagr_df'],
@@ -284,8 +281,9 @@ def write_combined_workbook(
         only_latest_completions=False,
     )
 
-    # Step 2 — append the labor sheets to the file just written.
-    wb = load_workbook(out_path)
+    # Step 2 — add the labor sheets to the same workbook, still in memory. The
+    # file is written once, at the end (saving, reopening and saving again
+    # roughly doubled the time for a statewide report).
 
     # 2a. Long-format labor view — the primary labor sheet. Already has
     # plain-English column names because it's produced by build_labor_long_view.

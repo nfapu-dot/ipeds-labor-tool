@@ -77,7 +77,7 @@ for its keys.
 """
 from __future__ import annotations
 
-from typing import Iterable, Optional, Tuple
+from typing import Iterable, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
@@ -352,6 +352,127 @@ def _aggregate_group(
     return result
 
 
+def _first_valid(values):
+    """(found, value): the first entry that is not missing."""
+    for v in values:
+        if not pd.isna(v):
+            return True, v
+    return False, None
+
+
+def _aggregate_all_groups(
+    long_df: pd.DataFrame, *, mode: str, weight_lookup: pd.Series,
+) -> List[dict]:
+    """
+    Every (CIP, state) group reduced to one row each — the same figures, in
+    the same order, as calling `_aggregate_group` on each group in turn.
+
+    `_aggregate_group` stays as the readable definition; this routine exists
+    for speed. It lines the rows up group by group once and then works on
+    plain number arrays, which makes a report covering every program take a
+    fraction of a second here instead of several. `tests/test_aggregator.py`
+    checks the two agree exactly.
+    """
+    n = len(long_df)
+    if n == 0:
+        return []
+    group_id = long_df.groupby(
+        ['CIPCODE', 'PRIM_STATE'], dropna=False, sort=False,
+    ).ngroup().to_numpy()
+    # Stable sort: groups in order of first appearance, rows in original order.
+    order = np.argsort(group_id, kind='stable')
+    breaks = np.flatnonzero(np.diff(group_id[order])) + 1
+    starts = np.concatenate(([0], breaks))
+    ends = np.concatenate((breaks, [n]))
+
+    def objects(col: str):
+        return long_df[col].to_numpy(dtype=object)[order]
+
+    def numbers(col: str):
+        return long_df[col].to_numpy(dtype=float, na_value=np.nan)[order]
+
+    cips, states, socs_all = objects('CIPCODE'), objects('PRIM_STATE'), objects('SOCCode')
+    identity = {c: objects(c) for c in ('CIPTitle', 'AREA_TITLE') if c in long_df.columns}
+    weights_all = (
+        long_df['SOCCode'].map(weight_lookup).fillna(0.0)
+        .to_numpy(dtype=float, na_value=np.nan)[order]
+    )
+    has_emp = 'tot_emp' in long_df.columns
+    emp_all = numbers('tot_emp') if has_emp else None
+    oews = {m: numbers(m) for m in _OEWS_METRICS if m in long_df.columns}
+    proj = {m: numbers(f'bls_{m}') for m in _PROJ_METRICS if f'bls_{m}' in long_df.columns}
+    edd_names = {m: ('ca_median_annual_wage' if m == 'median_annual_wage' else f'ca_{m}')
+                 for m in _EDD_METRICS}
+    edd = {m: numbers(col) for m, col in edd_names.items() if col in long_df.columns}
+    census_cols = ('state_pop_total', 'state_pop_18_24', 'state_bachelors_or_higher_pct')
+    census = {c: long_df[c].to_numpy()[order] for c in census_cols if c in long_df.columns}
+    nan = float('nan')
+
+    def combine(values, weights) -> float:
+        if mode == MODE_MEDIAN:
+            return _unweighted_median(pd.Series(values))
+        keep = ~np.isnan(values) & (weights > 0)      # weights are never missing here
+        if not keep.any():
+            return nan
+        v, w = values[keep], weights[keep]
+        return float((v * w).sum() / w.sum())
+
+    rows: List[dict] = []
+    for a, b in zip(starts, ends):
+        prim_state = states[a]
+        result: dict = {'CIPCODE': cips[a], 'PRIM_STATE': prim_state}
+        for col, arr in identity.items():
+            found, value = _first_valid(arr[a:b])
+            if found:
+                result[col] = value
+        socs = list(dict.fromkeys(s for s in socs_all[a:b] if not pd.isna(s)))
+        result['soc_count'] = len(socs)
+        if len(socs) <= 20:
+            result['linked_socs'] = ','.join(socs)
+        else:
+            result['linked_socs'] = ','.join(socs[:20]) + f',...({len(socs)-20} more)'
+        result['crosswalk_status'] = 'matched'
+        weights = weights_all[a:b]
+
+        if has_emp:
+            emp = emp_all[a:b]
+            missing = np.isnan(emp)
+            result['n_suppressed_emp'] = int(missing.sum())
+            result['tot_emp'] = float(np.where(missing, 0.0, emp).sum())
+        else:
+            result['n_suppressed_emp'] = 0
+            result['tot_emp'] = nan
+
+        wage_suppression = 0
+        for m in _OEWS_METRICS:
+            if m not in oews:
+                result[f'wage_{m}'] = nan
+                continue
+            values = oews[m][a:b]
+            wage_suppression += int(np.isnan(values).sum())
+            result[f'wage_{m}'] = combine(values, weights)
+        result['n_suppressed_wage'] = wage_suppression
+
+        for m in _PROJ_METRICS:
+            result[f'bls_{m}'] = combine(proj[m][a:b], weights) if m in proj else nan
+
+        is_ca = (prim_state == 'CA')
+        for m in _EDD_METRICS:
+            col = edd_names[m]
+            result[col] = combine(edd[m][a:b], weights) if (is_ca and m in edd) else nan
+
+        for col in census_cols:
+            if col in census:
+                found, value = _first_valid(census[col][a:b])
+                result[col] = value if found else nan
+            else:
+                result[col] = nan
+
+        result['aggregation_mode'] = mode
+        rows.append(result)
+    return rows
+
+
 def openings_by_cip(
     crosswalk_df: pd.DataFrame,
     projections_df: pd.DataFrame,
@@ -399,18 +520,9 @@ def _build_aggregated(
     nat = oews_df[oews_df['area_kind'] == 'national']
     weight_lookup = nat.groupby('SOCCode')['tot_emp'].first()
 
-    # Explicit loop over groups — clearer than groupby.apply and avoids the
-    # include_groups deprecation footgun (group keys were silently missing
-    # from the apply-function's dataframe, which broke the CA-EDD check).
-    rows = []
-    for (cipcode, prim_state), group in long_df.groupby(
-        ['CIPCODE', 'PRIM_STATE'], dropna=False, sort=False,
-    ):
-        rows.append(_aggregate_group(
-            group, mode=mode, weight_lookup=weight_lookup,
-            cipcode=cipcode, prim_state=prim_state,
-        ))
-    out = pd.DataFrame(rows)
+    # One row per (CIP, state). `_aggregate_group` defines each row;
+    # `_aggregate_all_groups` produces the same rows much faster.
+    out = pd.DataFrame(_aggregate_all_groups(long_df, mode=mode, weight_lookup=weight_lookup))
 
     # Openings are summed across linked occupations, never averaged — replace
     # the mode-based figures computed above with the per-CIP sums.

@@ -155,11 +155,39 @@ def build_workbook(
     `program_growth_df` is accepted for back-compat with older callers but
     ignored — no tab is produced from it.
     """
+    out_path = workbook_path(output_dir, label)
+    wb = assemble_workbook(
+        institutions_df, completions_by_year, cagr_df=cagr_df,
+        market_view_df=market_view_df, varlist_df=varlist_df,
+        only_latest_completions=only_latest_completions,
+    )
+    wb.save(out_path)
+    console.log(f'[green]wrote workbook[/] → {out_path}')
+    console.log(f'  sheets: {wb.sheetnames}')
+    return out_path
+
+
+def workbook_path(output_dir: Path, label: str) -> Path:
+    """Where a workbook for `label` is saved: the folder is created, the name time-stamped."""
     output_dir.mkdir(parents=True, exist_ok=True)
     timestamp = datetime.datetime.now().strftime('%Y%m%d_%H%M%S')
     safe_label = ''.join(c if c.isalnum() else '_' for c in (label or '')).strip('_') or 'custom'
-    out_path = output_dir / f'IPEDS_Completions_{safe_label}_{timestamp}.xlsx'
+    return output_dir / f'IPEDS_Completions_{safe_label}_{timestamp}.xlsx'
 
+
+def assemble_workbook(
+    institutions_df: pd.DataFrame,
+    completions_by_year: Dict[int, pd.DataFrame],
+    cagr_df: Optional[pd.DataFrame] = None,
+    market_view_df: Optional[pd.DataFrame] = None,
+    varlist_df: Optional[pd.DataFrame] = None,
+    only_latest_completions: bool = False,
+) -> Workbook:
+    """
+    The completions workbook, built in memory and not yet saved. A caller that
+    adds its own sheets (the combined report) saves once at the end instead of
+    saving, reopening and saving again.
+    """
     wb = Workbook()
     if wb.active is not None:
         wb.remove(wb.active)
@@ -178,11 +206,7 @@ def build_workbook(
         _build_market_view_tab(wb, market_view_df)
 
     _build_definitions_tab(wb, varlist_df)
-
-    wb.save(out_path)
-    console.log(f'[green]wrote workbook[/] → {out_path}')
-    console.log(f'  sheets: {wb.sheetnames}')
-    return out_path
+    return wb
 
 
 # ---------------------------------------------------------------------------
@@ -459,9 +483,12 @@ def _write_dataframe(ws: Worksheet, df: pd.DataFrame) -> None:
     headers: List[str] = list(df.columns)
     for c_idx, h in enumerate(headers, start=1):
         ws.cell(row=1, column=c_idx, value=h)
-    for r_idx, (_, row) in enumerate(df.iterrows(), start=2):
-        for c_idx, h in enumerate(headers, start=1):
-            v = row[h]
+    # Row by row over the frame's values — the same values, in the same types,
+    # that `df.iterrows()` hands out, without building a Series for every row.
+    values = df.values
+    rows = values.tolist() if values.dtype.kind in 'fiub' else values
+    for r_idx, row in enumerate(rows, start=2):
+        for c_idx, v in enumerate(row, start=1):
             if v is None or v is pd.NA or (isinstance(v, float) and pd.isna(v)):
                 continue
             if hasattr(v, 'item'):
