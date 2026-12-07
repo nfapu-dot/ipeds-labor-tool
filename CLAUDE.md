@@ -43,6 +43,12 @@ history is under `docs/`.
   brief. `tests/test_clean_language.py` checks.
 - **Tests:** `python3 scripts/run_tests.py`. Tests are plain scripts; pytest is not installed.
   Run them from a copy outside iCloud if a file read stalls.
+- **The Mac is not the hosts.** This Mac runs Python 3.9 and an older Streamlit; both hosts
+  build with Python 3.12 and the newest packages `requirements.txt` allows. The GitHub run
+  (`.github/workflows/tests.yml`) tests that setup on pandas 2 and pandas 3 and compares
+  seven reports cell by cell (`scripts/report_fingerprint.py`). Wait for it to pass before
+  uploading to either host. Do not widen a version range in `requirements.txt` without
+  adding the new version to that run; `tests/test_deploy.py` checks pandas.
 - **Publishing:** `git push origin main`, then `python3 scripts/deploy_space.py`. Never
   `git push` to the Hugging Face remote.
 - **`Claude outputs/`** holds working files and superseded data. It is gitignored; keep it so.

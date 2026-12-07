@@ -40,6 +40,11 @@ Do not upload if anything fails.
 git push origin main
 ```
 
+The push starts the test run on GitHub (Actions tab): Python 3.12, pandas 2 and pandas 3,
+and a cell-by-cell comparison of seven reports between the two. Wait for the green check
+before step 3. This Mac's Python and Streamlit are older than the hosts', so that run is the
+one that matches what users get. GitHub emails the owner when a run fails.
+
 If git asks for a password, paste a GitHub personal access token (GitHub → Settings →
 Developer settings → Tokens), not the account password. With the GitHub command-line tool
 installed, `gh auth login` once and git stops asking.

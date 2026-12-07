@@ -79,5 +79,18 @@ def test_deploy_runs_the_tests_first() -> None:
     assert '--skip-tests' not in source and 'force' not in source.lower()
 
 
+def test_every_pandas_the_hosts_may_install_is_tested() -> None:
+    """requirements.txt may only allow pandas major versions that the GitHub run tests."""
+    import re
+    line = [ln for ln in (ds.ROOT / 'requirements.txt').read_text().splitlines() if ln.startswith('pandas')][0]
+    spec = line.split('#')[0].strip()
+    low, high = re.fullmatch(r'pandas>=(\d+)\.\d+,<(\d+)(?:\.0)?', spec).groups()
+    allowed = set(range(int(low), int(high)))
+    workflow = (ds.ROOT / '.github' / 'workflows' / 'tests.yml').read_text()
+    tested = {int(m) for m in re.findall(r'key: pandas(\d+)', workflow)}
+    assert allowed == tested, (spec, sorted(tested))
+    assert 'report_fingerprint.py --compare' in workflow, 'the two versions must be compared cell by cell'
+
+
 if __name__ == '__main__':
     sys.exit(run_all(globals()))
