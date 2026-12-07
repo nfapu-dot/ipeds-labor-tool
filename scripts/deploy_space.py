@@ -41,7 +41,7 @@ EXCLUDE = (
     'tests/*', '*.command', '.gitignore', '.gitattributes', '.env', '.env.example',
     '.claude/*', 'CLAUDE.md', 'output/*', 'Claude outputs/*',
     'data/raw/c*_a.csv', 'data/raw/c*_a_rv.csv', 'data/raw_labor/oews/*.zip',
-    'scripts/deploy_space.py', 'scripts/run_tests.py',
+    'scripts/deploy_space.py', 'scripts/run_tests.py', 'scripts/report_fingerprint.py',
     'Containerfile',   # APU platform image; the Space builds from Dockerfile
     '.github/*',       # automated test run on GitHub; not part of the app
 )

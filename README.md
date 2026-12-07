@@ -254,6 +254,7 @@ The report footer says "latest release available when last checked on <date>" on
 ├── scripts/
 │   ├── check_freshness.py         Are the bundled releases still the latest?
 │   ├── run_tests.py               Run every test file
+│   ├── report_fingerprint.py      Every figure in seven reports, as text, to compare two machines
 │   ├── deploy_space.py            Test, then update the live app
 │   ├── build_processed_parquet.py Rebuild completions from NCES files
 │   ├── build_program_extras.py    Rebuild distance-ed and tuition files
@@ -285,5 +286,16 @@ python3 tests/test_occupations.py     # or any one file
 After editing the completions engine (`loader`, `joiner`, `aggregator`, `reporter`,
 `resolver`), `tests/test_v1_regression.py` must still pass. Replace its baseline only when
 the change in output is intended.
+
+**On GitHub.** Every push runs the same suite on GitHub with the Python version both hosts
+use (3.12), once with pandas 2 and once with pandas 3. A third job builds seven reports on
+each and fails if any cell differs between the two (`scripts/report_fingerprint.py`).
+Results are on the repository's Actions tab. This Mac has an older Python and an older
+Streamlit than the hosts, so GitHub's run is the one that matches what users get.
+
+```bash
+python3 scripts/report_fingerprint.py out_a            # write every figure in seven reports
+python3 scripts/report_fingerprint.py --compare out_a out_b
+```
 
 To publish, see [DEPLOYMENT.md](DEPLOYMENT.md).

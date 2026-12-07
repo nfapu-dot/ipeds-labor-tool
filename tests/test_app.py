@@ -36,6 +36,33 @@ def _captions(at) -> list:
     return [c.value for c in at.caption]
 
 
+def _param(at, key: str) -> str:
+    """One page-address value as text. Older Streamlit test clients hand it back in a list."""
+    value = at.query_params[key]
+    if isinstance(value, (list, tuple)):
+        assert len(value) == 1, (key, value)
+        value = value[0]
+    return value
+
+
+def _element_types(at) -> list:
+    """(type name, element) for everything on the page and in the sidebar."""
+    found = []
+
+    def walk(node) -> None:
+        for child in getattr(node, 'children', {}).values():
+            found.append((str(getattr(child, 'type', '')), child))
+            walk(child)
+    walk(at.main)
+    walk(at.sidebar)
+    return found
+
+
+def _charts(at) -> list:
+    """The charts on the page. Streamlit has changed the element's name between releases."""
+    return [el for kind, el in _element_types(at) if 'vega_lite' in kind or kind.endswith('chart')]
+
+
 def test_opens_with_instructions_and_no_report() -> None:
     at = _fresh()
     assert not at.tabs, 'no report before Generate is pressed'
@@ -74,8 +101,8 @@ def test_summary_tiles() -> None:
 
 def test_trend_chart_is_on_the_summary_tab() -> None:
     at = _pt()
-    charts = at.get('arrow_vega_lite_chart')
-    assert len(charts) >= 1, 'completions trend chart missing'
+    charts = _charts(at)
+    assert len(charts) >= 1, ('completions trend chart missing', sorted({k for k, _ in _element_types(at)}))
     assert any('Completions trend' in m.value for m in at.markdown)
 
 
@@ -124,7 +151,7 @@ def test_quick_picks_set_award_levels() -> None:
     at.sidebar.button[0].click()
     at.run()
     assert not at.exception
-    assert at.query_params['aw'] == ['17,18,19']
+    assert _param(at, 'aw') == '17,18,19'
     scope = [c for c in _captions(at) if 'California ·' in c][0]
     assert "Doctor's degree - professional practice" in scope
     nat = [m for m in at.metric if m.label.endswith('completions, national')][0]
@@ -133,11 +160,11 @@ def test_quick_picks_set_award_levels() -> None:
 
 def test_share_link_carries_the_filters() -> None:
     at = _pt()
-    assert at.query_params['cip'] == ['51.2308'] and at.query_params['st'] == ['CA']
+    assert _param(at, 'cip') == '51.2308' and _param(at, 'st') == 'CA'
     # Opening the link with more filters reproduces them, including the occupation choice.
     at2 = _fresh(mode='state', st='CA', cip='51.2308', aw='18', soc='29-1123')
     assert at2.tabs, 'a link with filters must run its report'
-    assert at2.query_params['soc'] == ['29-1123'] and at2.query_params['aw'] == ['18']
+    assert _param(at2, 'soc') == '29-1123' and _param(at2, 'aw') == '18'
     openings = [m for m in at2.metric if m.label.startswith('Job openings')][0]
     both = [m for m in at.metric if m.label.startswith('Job openings')][0]
     assert int(openings.value.replace(',', '')) < int(both.value.replace(',', ''))
@@ -199,8 +226,8 @@ def test_peer_set_mode() -> None:
     # All four are in California, so labor figures are California's and the metro table appears.
     assert any(m.label == 'Median wage, California' for m in at.metric)
     assert any('Southern California metro areas' in h.value for h in at.subheader)
-    assert at.query_params['preset'] == ['apu_peers']
-    assert len(at.query_params['ids'][0].split(',')) == 4
+    assert _param(at, 'preset') == 'apu_peers'
+    assert len(_param(at, 'ids').split(',')) == 4
 
 
 def test_sector_filter_narrows_the_selection() -> None:
@@ -230,7 +257,7 @@ def test_second_major_toggle() -> None:
         return int(m.value.replace(',', ''))
     assert national(both) > national(first)
     assert any('first and second majors' in c for c in _captions(both))
-    assert both.query_params['major2'] == ['1']
+    assert _param(both, 'major2') == '1'
 
 
 def test_phase4_tables_and_brief_download() -> None:
@@ -402,7 +429,7 @@ def test_chart_width_uses_the_option_this_streamlit_understands() -> None:
         assert app.CHART_FULL_WIDTH == {'width': 'stretch'}
     source = (SRC / 'app_v2.py').read_text()
     assert 'use_container_width=True' not in source
-    assert not _pt().exception and _pt().get('arrow_vega_lite_chart')
+    assert not _pt().exception and _charts(_pt())
 
 
 def test_program_with_no_occupation_link_says_so() -> None:

@@ -292,7 +292,7 @@ def test_saturation_sheet_present_and_sane() -> None:
 
 def test_saturation_caveat_in_disclosure() -> None:
     disc = _sheet(MAIN_ARGS, 'Disclosure', header=None)
-    text = disc.astype(str).agg(' '.join, axis=1).str.cat(sep=' ').lower()
+    text = ' '.join(str(v) for v in disc.values.ravel() if isinstance(v, str)).lower()
     for token in ('saturation ratio', 'directional signal', 'many-to-many', 'graduates move',
                   'sum across the linked occupations counted'):
         assert token in text, f'disclosure missing saturation caveat token: {token!r}'

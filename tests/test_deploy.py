@@ -20,6 +20,7 @@ def test_tests_and_secrets_never_go_to_the_space() -> None:
         'Launch IPEDS Tool v2.command', '.gitignore', 'data/raw/c2025_a.csv', 'data/raw/c2024_a_rv.csv',
         'data/raw_labor/oews/oesm25nat.zip', 'Claude outputs/refresh_log.md', 'CLAUDE.md',
         'scripts/deploy_space.py', 'data/raw/hd2025.csv', '.github/workflows/tests.yml', 'Containerfile',
+        'scripts/run_tests.py', 'scripts/report_fingerprint.py',
     ]
     assert ds.files_to_deploy(tracked) == [
         'Dockerfile', 'README.md', 'data/processed/c2025_a.parquet', 'data/raw/hd2025.csv',

@@ -21,8 +21,10 @@ jobs:
       matrix:
         include:
           - name: Python 3.12, pandas 2
+            key: pandas2
             extra: "pandas>=2.1,<3.0"
           - name: Python 3.12, pandas 3
+            key: pandas3
             extra: "pandas>=3,<4"
     steps:
       - uses: actions/checkout@v4
@@ -38,3 +40,27 @@ jobs:
         run: python -c "import sys, pandas, numpy, streamlit, openpyxl; print('python', sys.version.split()[0]); print('pandas', pandas.__version__); print('numpy', numpy.__version__); print('streamlit', streamlit.__version__); print('openpyxl', openpyxl.__version__)"
       - name: Run the tests
         run: python scripts/run_tests.py --tail 150
+      # Every figure in seven reports, as text, for the comparison below.
+      - name: Write the figures from seven reports
+        if: always()
+        run: python scripts/report_fingerprint.py figures
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: figures-${{ matrix.key }}
+          path: figures
+
+  same-figures:
+    # The two pandas versions must give the same figures, cell for cell.
+    if: always() && github.server_url == 'https://github.com'
+    name: Same figures on pandas 2 and pandas 3
+    needs: tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: figures
+      - name: Compare
+        run: python3 scripts/report_fingerprint.py --compare figures/figures-pandas2 figures/figures-pandas3
