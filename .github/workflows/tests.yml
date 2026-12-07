@@ -1,0 +1,40 @@
+# Runs the test suite on the Python version both hosts use (3.12), once with
+# pandas as requirements.txt installs it and once with pandas 3.
+# The developer's Mac has an older Python, so this is the only place the suite
+# runs on the hosts' version.
+name: Tests
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  tests:
+    # The same repository is mirrored to APU's Gitea, which also reads this
+    # folder. Run on GitHub only.
+    if: github.server_url == 'https://github.com'
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Python 3.12, pandas 2
+            extra: "pandas>=2.1,<3.0"
+          - name: Python 3.12, pandas 3
+            extra: "pandas>=3,<4"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install packages
+        run: |
+          pip install -r requirements.txt
+          pip install "${{ matrix.extra }}"
+      - name: Versions in use
+        run: python -c "import sys, pandas, numpy, streamlit, openpyxl; print('python', sys.version.split()[0]); print('pandas', pandas.__version__); print('numpy', numpy.__version__); print('streamlit', streamlit.__version__); print('openpyxl', openpyxl.__version__)"
+      - name: Run the tests
+        run: python scripts/run_tests.py --tail 150

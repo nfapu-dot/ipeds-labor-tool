@@ -56,6 +56,8 @@ def main(argv=None) -> int:
     parser.add_argument('names', nargs='*', help='test files to run (default: all)')
     parser.add_argument('--fast', action='store_true', help='skip the end-to-end files')
     parser.add_argument('--jobs', type=int, default=3)
+    parser.add_argument('--tail', type=int, default=25,
+                        help='lines of output to show for a failed file (default 25)')
     args = parser.parse_args(argv)
 
     files = discover(args.names, args.fast)
@@ -77,7 +79,7 @@ def main(argv=None) -> int:
             failed.append((name, output))
     for name, output in failed:
         print(f'\n----- {name} -----')
-        tail = [ln for ln in output.splitlines() if 'Warning' not in ln][-25:]
+        tail = [ln for ln in output.splitlines() if 'Warning' not in ln][-args.tail:]
         print('\n'.join(tail))
     print(f'\n{len(files) - len(failed)}/{len(files)} files passed, '
           f'{total_passed} checks passed, {time.time() - started:.0f}s')
