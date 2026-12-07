@@ -59,7 +59,7 @@ def test_national_suppression_flag_column_exists() -> None:
     df = oews.load_national(PATHS.national)
     assert 'suppression_flag' in df.columns
     # National file has very few suppressed cells; just confirm column type.
-    assert df['suppression_flag'].dtype == object
+    assert not pd.api.types.is_numeric_dtype(df['suppression_flag'])   # text, however pandas stores it
 
 
 # ---------------------------------------------------------------------------

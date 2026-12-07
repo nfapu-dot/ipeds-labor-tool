@@ -14,6 +14,11 @@ path (loader, joiner, aggregator, reporter, or anything shared via core/). If
 it fails after a change, investigate — replace the baseline only when the
 change in output is intended and approved by the tool's owner.
 
+Numbers are compared to within 1e-12 (see FLOAT_TOLERANCE): the baseline was
+written on one machine and the test also runs on others, and two processors
+can round a growth rate differently in its last binary place. Text, blanks,
+counts, sheet names, shapes and column order must match exactly.
+
 Baseline history:
 - 1 Dec 2026: regenerated on purpose. Completions rebuilt from NCES revised
   files (2020-2024), award-level labels replaced with the NCES dictionary's,
@@ -109,16 +114,38 @@ def _compare_workbooks(new: Path, baseline: Path) -> list[str]:
             )
             continue
         if not n.equals(b):
-            # Find first row+col with a real difference for the report.
-            mismatched_cols = [
-                c for c in n.columns
-                if not n[c].equals(b[c])
-            ]
-            drifts.append(
-                f'sheet {sheet!r}: content differs in columns {mismatched_cols}'
-            )
+            for c in n.columns:
+                problem = _column_drift(n[c], b[c])
+                if problem:
+                    drifts.append(f'sheet {sheet!r}, column {c!r}: {problem}')
 
     return drifts
+
+
+# Two machines can disagree in the last binary place of a calculated number
+# (a growth rate is a root, and processors round roots differently). That is
+# about 1 part in 10,000,000,000,000,000; the workbook shows growth to a tenth
+# of a percent. Anything larger than this tolerance is a real difference.
+FLOAT_TOLERANCE = 1e-12
+
+
+def _column_drift(new: pd.Series, base: pd.Series) -> str:
+    """'' when the column matches the baseline, otherwise what differs."""
+    if new.equals(base):
+        return ''
+    if not new.isna().equals(base.isna()):
+        return f'{int((new.isna() != base.isna()).sum())} cells are blank on one side only'
+    new_num = pd.to_numeric(new, errors='coerce')
+    base_num = pd.to_numeric(base, errors='coerce')
+    numbers = new_num.notna() & base_num.notna()
+    other = ~numbers & new.notna()
+    if not new[other].astype(str).equals(base[other].astype(str)):
+        return f'{int((new[other].astype(str) != base[other].astype(str)).sum())} text cells differ'
+    gap = (new_num[numbers] - base_num[numbers]).abs()
+    if len(gap) and gap.max() > FLOAT_TOLERANCE:
+        return (f'{int((gap > FLOAT_TOLERANCE).sum())} numbers differ by more than '
+                f'{FLOAT_TOLERANCE:g} (largest difference {gap.max():.3g})')
+    return ''
 
 
 def test_v1_regression() -> None:
@@ -145,8 +172,20 @@ def test_v1_regression() -> None:
         )
 
 
+def test_comparison_rule() -> None:
+    """The comparison lets last-place rounding through and nothing else."""
+    import numpy as np
+    base = pd.Series([0.1, 0.2, np.nan, 5.0])
+    assert _column_drift(base, base + [1e-15, 0, 0, 0]) == ''
+    assert 'largest difference 1e-06' in _column_drift(base, base + [1e-6, 0, 0, 0])
+    assert 'blank on one side' in _column_drift(base, pd.Series([0.1, np.nan, np.nan, 5.0]))
+    assert 'text cells differ' in _column_drift(pd.Series(['OK', 'x', 3]), pd.Series(['OK', 'y', 3]))
+    assert 'numbers differ' in _column_drift(pd.Series([10, 20]), pd.Series([10, 21]))
+
+
 if __name__ == '__main__':
     try:
+        test_comparison_rule()
         test_v1_regression()
     except AssertionError as e:
         print(f'FAIL: {e}', file=sys.stderr)

@@ -53,6 +53,17 @@ def run_cli(args: List[str]) -> Path:
     return produced[0]
 
 
+def _where(error: BaseException) -> str:
+    """' [file:line: the source line]' for the innermost frame inside tests/ or src/."""
+    import traceback
+    frames = [f for f in traceback.extract_tb(error.__traceback__)
+              if '/tests/' in f.filename or '/src/' in f.filename]
+    if not frames:
+        return ''
+    f = frames[-1]
+    return f'  [{Path(f.filename).name}:{f.lineno}: {(f.line or "").strip()[:160]}]'
+
+
 def run_all(namespace: dict) -> int:
     """Run every test_* function in a module's globals; print PASS/FAIL lines."""
     tests = [(n, f) for n, f in namespace.items() if n.startswith('test_') and callable(f)]
@@ -63,10 +74,10 @@ def run_all(namespace: dict) -> int:
             print(f'  PASS  {name}')
         except AssertionError as e:
             failed += 1
-            print(f'  FAIL  {name}: {e}', file=sys.stderr)
+            print(f'  FAIL  {name}: {e}{_where(e)}', file=sys.stderr)
         except Exception as e:  # noqa: BLE001
             failed += 1
-            print(f'  ERROR {name}: {type(e).__name__}: {e}', file=sys.stderr)
+            print(f'  ERROR {name}: {type(e).__name__}: {e}{_where(e)}', file=sys.stderr)
     print()
     if failed:
         print(f'{failed}/{len(tests)} tests failed', file=sys.stderr)

@@ -505,6 +505,10 @@ def merge_selected_and_national_market_view(
         if 'CIPTitle' in national_mv.columns:
             nat_titles = national_mv.set_index(['CIPCODE', 'AWLEVEL'])['CIPTitle'].to_dict()
             mask = merged['CIPTitle'].isna()
+            # With no selected rows the title column arrives empty and typed as
+            # numbers; titles are text, so make room for them before filling in.
+            if pd.api.types.is_numeric_dtype(merged['CIPTitle']):
+                merged['CIPTitle'] = merged['CIPTitle'].astype(object)
             merged.loc[mask, 'CIPTitle'] = [
                 nat_titles.get((row['CIPCODE'], row['AWLEVEL']))
                 for _, row in merged[mask].iterrows()

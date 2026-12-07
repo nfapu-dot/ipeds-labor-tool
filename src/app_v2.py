@@ -624,7 +624,9 @@ def long_table(df: pd.DataFrame, formats: dict, config: dict) -> Tuple[pd.DataFr
             out[col] = values
             config[col] = st.column_config.NumberColumn(format='localized', step=1, pinned=pinned)
     for col in out.columns:
-        if col not in formats and out[col].dtype == object and out[col].isna().any():
+        # Any text column, however pandas stores it (the storage type changed in pandas 3).
+        if (col not in formats and not pd.api.types.is_numeric_dtype(out[col])
+                and out[col].isna().any()):
             out[col] = out[col].where(out[col].notna(), '')
     return out, config
 

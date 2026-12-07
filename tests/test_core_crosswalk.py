@@ -57,8 +57,9 @@ def test_canonical_column_names() -> None:
 def test_codes_are_strings_and_stripped() -> None:
     """Leading zeros and dash-formatted SOCs must survive as strings."""
     df = crosswalk.load_crosswalk(REAL_DICT_DIR)
-    assert df['CIPCODE'].dtype == object
-    assert df['SOCCode'].dtype == object
+    # Text, however this pandas stores it (never numbers, which would drop leading zeros).
+    assert pd.api.types.is_string_dtype(df['CIPCODE']) and all(isinstance(v, str) for v in df['CIPCODE'])
+    assert pd.api.types.is_string_dtype(df['SOCCode']) and all(isinstance(v, str) for v in df['SOCCode'])
     # Spot-check leading-zero preservation.
     assert (df['CIPCODE'].str.startswith('01.')).any(), 'leading-zero CIPs lost'
     # SOC format \d{2}-\d{4} for every real row.
