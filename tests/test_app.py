@@ -446,6 +446,22 @@ def test_report_past_the_size_limit_offers_no_workbook() -> None:
     assert not [c for c in _captions(_pt()) if c.startswith('This report is too large')]
 
 
+def test_no_warning_ahead_of_the_all_us_report() -> None:
+    """
+    The all-U.S., every-program report used to open under a warning about its
+    size. It appears in well under a minute with a progress message, and the
+    download row already says it is too large for a workbook, so the warning
+    was removed (owner's decision, 8 December 2026).
+    """
+    source = (SRC / 'app_v2.py').read_text()
+    body = source[source.index('def render_results('):source.index('# Sign-in (only where')]
+    before_report = body[:body.index("st.spinner('Building the report…')")]
+    assert 'st.warning(' not in before_report
+    assert 'very large report' not in source
+    # What replaces it: the progress message, and the note in the download row.
+    assert 'This report is too large to download as one Excel workbook' in source
+
+
 def test_brief_file_name_carries_the_report_label() -> None:
     import re
     app = _app_module()

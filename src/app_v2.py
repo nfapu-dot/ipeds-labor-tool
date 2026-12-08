@@ -1324,12 +1324,6 @@ def render_downloads(key: str, selections: dict, scope: str, report_rows: int, n
 
 def render_results(selections: dict, maps: dict) -> None:
     key = _selection_key(selections)
-    if selections['mode'] == 'national' and not selections['cip_codes']:
-        st.warning(
-            'All U.S. institutions with no program chosen is a very large report. It can take a '
-            'minute to appear and is too large to download as a workbook. Choose one or more '
-            'programs in the sidebar to narrow it.'
-        )
     with st.spinner('Building the report…'):
         dataset = cached_dataset(key)
     if dataset is None:
