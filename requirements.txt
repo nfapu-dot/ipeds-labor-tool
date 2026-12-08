@@ -1,4 +1,7 @@
+# What the code needs, as ranges. The two hosts install the exact versions in
+# tested-versions.txt, which the GitHub test run passed on.
 pandas>=2.1,<4  # pandas 2 and pandas 3 are both tested at every push (.github/workflows/tests.yml)
+pyarrow>=14  # reads the completions files (data/processed/*.parquet)
 openpyxl>=3.1
 pyyaml>=6.0
 rich>=13.0

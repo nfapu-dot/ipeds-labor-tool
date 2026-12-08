@@ -19,7 +19,8 @@ Community Cloud's free tier stops at about 1 GB and ended those reports with an 
 ## How the Space runs the app
 
 - The Space uses the **Docker** option. `Dockerfile` at the project root installs
-  `requirements.txt` and starts `streamlit run src/app_v2.py` on port 7860.
+  `requirements.txt` at the exact versions in `tested-versions.txt` and starts
+  `streamlit run src/app_v2.py` on port 7860.
 - The block at the top of `README.md` (`sdk: docker`, `app_port: 7860`) is the Space's
   configuration. Leave it in place.
 - `.dockerignore` keeps tests, raw NCES files and local working folders out of the image.
@@ -121,6 +122,7 @@ fetch a new year (see "Annual data refresh" in `README.md`).
 ## If a build fails
 
 1. Space page → **Logs** → read the last lines of the build log.
-2. Most failures are a missing package: add it to `requirements.txt`, then repeat steps 1–3.
+2. Most failures are a missing package: add it to `requirements.txt`, refresh
+   `tested-versions.txt` (README, "Running the tests"), then repeat steps 1–3.
 3. To return to the previous version, open the Space page → **Files** → **History**, find the
    last good commit, and use "Revert".

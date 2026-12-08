@@ -20,11 +20,12 @@ def test_tests_and_secrets_never_go_to_the_space() -> None:
         'Launch IPEDS Tool v2.command', '.gitignore', 'data/raw/c2025_a.csv', 'data/raw/c2024_a_rv.csv',
         'data/raw_labor/oews/oesm25nat.zip', 'Claude outputs/refresh_log.md', 'CLAUDE.md',
         'scripts/deploy_space.py', 'data/raw/hd2025.csv', '.github/workflows/tests.yml', 'Containerfile',
-        'scripts/run_tests.py', 'scripts/report_fingerprint.py',
+        'scripts/run_tests.py', 'scripts/report_fingerprint.py', 'tested-versions.txt',
     ]
     assert ds.files_to_deploy(tracked) == [
         'Dockerfile', 'README.md', 'data/processed/c2025_a.parquet', 'data/raw/hd2025.csv',
         'data/raw_labor/oews/national_M2025_dl.xlsx', 'requirements.txt', 'src/app_v2.py',
+        'tested-versions.txt',
     ]
 
 
@@ -90,6 +91,60 @@ def test_every_pandas_the_hosts_may_install_is_tested() -> None:
     tested = {int(m) for m in re.findall(r'key: pandas(\d+)', workflow)}
     assert allowed == tested, (spec, sorted(tested))
     assert 'report_fingerprint.py --compare' in workflow, 'the two versions must be compared cell by cell'
+
+
+def _tested_versions() -> dict:
+    """Package name → version from tested-versions.txt."""
+    from packaging.utils import canonicalize_name
+    pins = {}
+    for line in (ds.ROOT / 'tested-versions.txt').read_text().splitlines():
+        line = line.strip()
+        if not line or line.startswith('#'):
+            continue
+        name, sep, version = line.partition('==')
+        assert sep and version and ' ' not in line, f'not an exact version: {line!r}'
+        pins[canonicalize_name(name)] = version
+    return pins
+
+
+def test_hosts_install_only_versions_the_github_run_passed_on() -> None:
+    """
+    Both host images install the exact versions in tested-versions.txt, and
+    the GitHub run tests those same versions. Without this a rebuild picks up
+    whatever was released that day.
+    """
+    from packaging.requirements import Requirement
+    from packaging.utils import canonicalize_name
+    pins = _tested_versions()
+
+    # Everything requirements.txt names has a fixed version inside its allowed range.
+    needed = [Requirement(ln.split('#')[0].strip())
+              for ln in (ds.ROOT / 'requirements.txt').read_text().splitlines()
+              if ln.split('#')[0].strip()]
+    assert len(needed) >= 8
+    for req in needed:
+        name = canonicalize_name(req.name)
+        assert name in pins, f'{req.name} has no fixed version in tested-versions.txt'
+        assert req.specifier.contains(pins[name]), f'{req.name} {pins[name]} is outside {req.specifier}'
+
+    # Both images install with it, in their one install line.
+    for image in ('Dockerfile', 'Containerfile'):
+        installs = [ln for ln in (ds.ROOT / image).read_text().splitlines() if ln.startswith('RUN pip install')]
+        assert len(installs) == 1, (image, installs)
+        assert '-r ' in installs[0] and '-c ' in installs[0] and 'tested-versions.txt' in installs[0], installs[0]
+
+    # The GitHub run installs the same file for the hosts' job, compares that
+    # job's figures with pandas 2, and keeps the list of what it installed.
+    workflow = (ds.ROOT / '.github' / 'workflows' / 'tests.yml').read_text()
+    assert 'pip install -r requirements.txt -c tested-versions.txt' in workflow
+    assert 'pip freeze > installed-${{ matrix.key }}.txt' in workflow
+    hosts_job = workflow[workflow.index('key: pandas3'):].split('- name:')[0]
+    assert 'hosts: "yes"' in hosts_job, 'the pandas 3 job is the one that uses the fixed versions'
+    assert pins['pandas'].startswith('3.'), pins['pandas']
+
+    # The file reaches the Space, whose build needs it.
+    assert ds.files_to_deploy(['tested-versions.txt', 'requirements.txt']) == ['requirements.txt', 'tested-versions.txt']
+    assert 'tested-versions.txt' not in (ds.ROOT / '.dockerignore').read_text()
 
 
 if __name__ == '__main__':

@@ -235,6 +235,8 @@ The report footer says "latest release available when last checked on <date>" on
 ## Requirements and setup
 
 - Python 3.9 or later; `pip install -r requirements.txt`
+- `requirements.txt` gives the ranges the code works with. The two hosts install the exact
+  versions in `tested-versions.txt` (see "Running the tests").
 - Everything the app reads is in the repository. A Census API key (free) in `.env` is needed
   only to fetch a new population year — see [.env.example](.env.example).
 - For the APU logo on Word briefs, put `APU_Logo_H_Brick_Black.png` in `config/brand/`. The
@@ -248,6 +250,8 @@ The report footer says "latest release available when last checked on <date>" on
 ```
 ├── Launch IPEDS Tool v2.command   Double-click to start the web app (port 8502)
 ├── README.md  DEPLOYMENT.md  SPEC.md
+├── requirements.txt               Packages the code needs, as ranges
+├── tested-versions.txt            The exact versions the hosts install (from a passing GitHub run)
 ├── config/
 │   ├── years.yaml                 Years covered; which are provisional
 │   ├── peer_presets.yaml          Peer sets (APU and peers)
@@ -299,6 +303,14 @@ use (3.12), once with pandas 2 and once with pandas 3. A third job builds seven 
 each and fails if any cell differs between the two (`scripts/report_fingerprint.py`).
 Results are on the repository's Actions tab. This Mac has an older Python and an older
 Streamlit than the hosts, so GitHub's run is the one that matches what users get.
+
+**The hosts install only tested versions.** `tested-versions.txt` lists the exact version of
+every package from a GitHub run that passed. The pandas 3 job installs from it, and so do both
+host images, so a rebuild cannot pick up a release no test has seen. To move to newer
+packages: GitHub → Actions → Tests → Run workflow → tick "newest". If that run is green,
+download its `installed-pandas3` file, save it as `tested-versions.txt`, commit and push.
+`tests/test_deploy.py` fails if a package in `requirements.txt` has no fixed version or the
+images stop using the file.
 
 ```bash
 python3 scripts/report_fingerprint.py out_a            # write every figure in seven reports

@@ -4,8 +4,10 @@
 FROM python:3.12-slim
 
 # Install packages system-wide so nothing depends on a writable home folder.
-COPY requirements.txt /tmp/requirements.txt
-RUN pip install --no-cache-dir -r /tmp/requirements.txt
+# tested-versions.txt fixes every package to the version the GitHub test run
+# passed on, so a rebuild cannot pick up a release no test has seen.
+COPY requirements.txt tested-versions.txt /tmp/
+RUN pip install --no-cache-dir -r /tmp/requirements.txt -c /tmp/tested-versions.txt
 
 WORKDIR /app
 COPY . /app

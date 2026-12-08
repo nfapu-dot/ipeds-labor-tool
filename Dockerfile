@@ -12,8 +12,10 @@ ENV HOME=/home/user \
 WORKDIR /home/user/app
 
 # Install dependencies first so this layer caches across code changes.
-COPY --chown=user:user requirements.txt ./
-RUN pip install --no-cache-dir --user -r requirements.txt
+# tested-versions.txt fixes every package to the version the GitHub test run
+# passed on, so a rebuild cannot pick up a release no test has seen.
+COPY --chown=user:user requirements.txt tested-versions.txt ./
+RUN pip install --no-cache-dir --user -r requirements.txt -c tested-versions.txt
 
 # Copy the application (data/processed parquet, labor data, dictionary, src, config).
 COPY --chown=user:user . ./

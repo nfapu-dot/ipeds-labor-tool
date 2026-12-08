@@ -44,11 +44,16 @@ history is under `docs/`.
 - **Tests:** `python3 scripts/run_tests.py`. Tests are plain scripts; pytest is not installed.
   Run them from a copy outside iCloud if a file read stalls.
 - **The Mac is not the hosts.** This Mac runs Python 3.9 and an older Streamlit; both hosts
-  build with Python 3.12 and the newest packages `requirements.txt` allows. The GitHub run
-  (`.github/workflows/tests.yml`) tests that setup on pandas 2 and pandas 3 and compares
-  seven reports cell by cell (`scripts/report_fingerprint.py`). Wait for it to pass before
-  uploading to either host. Do not widen a version range in `requirements.txt` without
-  adding the new version to that run; `tests/test_deploy.py` checks pandas.
+  build with Python 3.12 and the exact package versions in `tested-versions.txt`. The GitHub
+  run (`.github/workflows/tests.yml`) tests those versions (pandas 3) and the newest pandas 2,
+  and compares seven reports cell by cell (`scripts/report_fingerprint.py`). Wait for it to
+  pass before uploading to either host. Do not widen a version range in `requirements.txt`
+  without adding the new version to that run; `tests/test_deploy.py` checks pandas.
+- **Never edit `tested-versions.txt` by hand.** It is the installed list from a passing
+  GitHub run (README, "Running the tests", says how to refresh it).
+- **No percentage on a tiny base.** "Change since" figures and the trend line are blank when
+  the first year had fewer than `MIN_BASE_FOR_CHANGE` completions (`src/reports/summary.py`;
+  the owner sets the cutoff). Use `change_since` for any new change figure; do not divide by hand.
 - **Publishing:** `git push origin main`, then `python3 scripts/deploy_space.py`. Never
   `git push` to the Hugging Face remote.
 - **`Claude outputs/`** holds working files and superseded data. It is gitignored; keep it so.
