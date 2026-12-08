@@ -1404,7 +1404,9 @@ def main() -> None:
         page_title='APU · IPEDS Completions + Labor Market',
         page_icon='📊',
         layout='wide',
-        initial_sidebar_state='expanded',
+        # Open on a computer, closed on a phone: there the filter panel covers
+        # most of the screen, and a shared link should open on the report.
+        initial_sidebar_state='auto',
     )
     st.markdown(
         f"<h1 style='color: {APU_BRICK_RED}; margin-bottom: 0;'>"
@@ -1433,7 +1435,8 @@ def main() -> None:
     if applied is None:
         st.info(st.session_state.get('_link_note') or (
             'Choose institutions and programs in the sidebar, then press **Generate report**. '
-            'Tip: pick one state and one program to start.'
+            'Tip: pick one state and one program to start. '
+            'On a phone, tap » at the top left to open the filters.'
         ))
         return
     write_link(applied)

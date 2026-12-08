@@ -69,6 +69,17 @@ def test_opens_with_instructions_and_no_report() -> None:
     assert any('Generate report' in i.value for i in at.info)
 
 
+def test_filter_panel_starts_closed_on_a_phone() -> None:
+    """
+    On a phone the open panel covers the report, so a shared link showed the
+    filters instead. 'auto' opens it on a computer and closes it on a phone.
+    """
+    source = (SRC / 'app_v2.py').read_text()
+    assert "initial_sidebar_state='auto'" in source and "initial_sidebar_state='expanded'" not in source
+    at = _fresh()
+    assert any('On a phone, tap » at the top left to open the filters.' in i.value for i in at.info)
+
+
 def test_generate_button_is_first_in_the_sidebar() -> None:
     at = _pt()
     first = at.sidebar[0]
