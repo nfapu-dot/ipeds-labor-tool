@@ -93,6 +93,10 @@ which is how the table marks a blank.
 
 `IPEDS_Completions_COMBINED_{label}_{timestamp}.xlsx`
 
+On the web, a report with more than 100,000 programs (in practice: all U.S. institutions with
+no program chosen) is shown on screen but offers no workbook, because writing one that size
+needs more memory than the campus host has. The command line writes any size.
+
 **Completions**
 | Sheet | Contents |
 |---|---|

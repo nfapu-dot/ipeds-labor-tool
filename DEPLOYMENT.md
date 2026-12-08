@@ -93,6 +93,7 @@ from scratch, set them again with the platform's `configure_app` step:
 | Setting | Value | Why |
 |---|---|---|
 | Memory | 4Gi limit, 2Gi request, 2 CPU | The default is too small; the first report is stopped for lack of memory |
+| Largest workbook | `IPEDS_WORKBOOK_MAX_PROGRAMS`, 100,000 programs unless set | Writing the all-U.S., every-program workbook (267,000 programs) needs about 3.8 GB by itself and stopped the app at the 4Gi limit. Past the line the page offers no workbook. Raise it only together with the memory limit |
 | Writable volume | 1Gi mounted at `/tmp` | The platform's disk is read-only everywhere, and the app writes the workbook to a temporary folder |
 | Sign-in | off (no `CAS_SERVER_URL`) | See below |
 

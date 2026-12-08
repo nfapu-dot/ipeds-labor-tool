@@ -21,6 +21,7 @@ import os
 import shutil
 import sys
 import tempfile
+import threading
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -42,6 +43,20 @@ STYLER_ROW_THRESHOLD = int(os.environ.get('IPEDS_LONG_TABLE_ROWS') or 2000)
 # program chosen is always over the line, because its Market table covers
 # every program in the country.)
 WORKBOOK_ON_REQUEST_ROWS = int(os.environ.get('IPEDS_WORKBOOK_ON_REQUEST_ROWS') or 5000)
+
+# A report with more programs than this gets no Excel workbook on the web: the
+# memory needed to write one grows with the report, and past the host's limit
+# the app is stopped for everyone using it. Measured 8 December 2026: writing
+# the workbook takes about 0.9 GB above the app's resting memory at 26,000
+# programs (all of California) and about 2.6 GB at 267,000 (all U.S., every
+# program), which stopped the campus copy at its 4 GB limit. At 100,000 the
+# estimate is about 1.5 GB. The largest state has about 26,000 programs, so
+# every single state and most groups of states are under the line. The
+# command line has no such limit.
+WORKBOOK_MAX_PROGRAMS = int(os.environ.get('IPEDS_WORKBOOK_MAX_PROGRAMS') or 100_000)
+
+# One workbook is written at a time, so two large ones cannot add their memory together.
+_WORKBOOK_LOCK = threading.Lock()
 
 # How to ask for a full-width chart. Streamlit renamed the option: newer
 # releases take width='stretch' and warn that the old name will be removed;
@@ -275,12 +290,13 @@ def cached_workbook(selection_key: str) -> Tuple[str, bytes]:
     # Each workbook gets a folder of its own. File names carry a time stamp to
     # the second, so two people building the same report at the same moment
     # would otherwise write, read and remove the same file.
-    work_dir = Path(tempfile.mkdtemp(prefix='workbook_', dir=writable_reports_dir()))
-    try:
-        out_path = reports_writer.write_combined_workbook(dataset, work_dir)
-        data = out_path.read_bytes()
-    finally:
-        shutil.rmtree(work_dir, ignore_errors=True)   # served from memory; nothing stays on disk
+    with _WORKBOOK_LOCK:
+        work_dir = Path(tempfile.mkdtemp(prefix='workbook_', dir=writable_reports_dir()))
+        try:
+            out_path = reports_writer.write_combined_workbook(dataset, work_dir)
+            data = out_path.read_bytes()
+        finally:
+            shutil.rmtree(work_dir, ignore_errors=True)   # served from memory; nothing stays on disk
     return out_path.name, data
 
 
@@ -1258,20 +1274,27 @@ def brief_file_name(label: str) -> str:
 
 
 @st.fragment
-def render_downloads(key: str, selections: dict, scope: str, report_rows: int) -> None:
+def render_downloads(key: str, selections: dict, scope: str, report_rows: int, n_programs: int = 0) -> None:
     """
     The download row. It is a section of its own, so preparing a workbook
     redraws this row only and leaves the report on screen.
 
     An ordinary report gets its workbook straight away. A very large one is
     shown first and its workbook is prepared when asked for, because writing it
-    takes much longer than building the report.
+    takes much longer than building the report. Past WORKBOOK_MAX_PROGRAMS no
+    workbook is offered at all.
     """
     left, middle, right = st.columns([1, 1, 2])
     slot = left.empty()
     on_request = report_rows > WORKBOOK_ON_REQUEST_ROWS
-    wanted = (not on_request) or st.session_state.get('_workbook_for') == key
-    if not wanted:
+    too_large = n_programs > WORKBOOK_MAX_PROGRAMS
+    wanted = not too_large and ((not on_request) or st.session_state.get('_workbook_for') == key)
+    if too_large:
+        slot.caption(
+            f'This report is too large to download as one Excel workbook ({n_programs:,} programs; '
+            f'the limit is {WORKBOOK_MAX_PROGRAMS:,}). Choose fewer states or programs to get one.'
+        )
+    elif not wanted:
         if slot.button('Prepare Excel workbook', width='stretch', key='w_prepare_xlsx',
                        help='A report this large takes a minute or two to write as a workbook.'):
             st.session_state['_workbook_for'] = key
@@ -1303,8 +1326,9 @@ def render_results(selections: dict, maps: dict) -> None:
     key = _selection_key(selections)
     if selections['mode'] == 'national' and not selections['cip_codes']:
         st.warning(
-            'All U.S. institutions with no program chosen is a very large report and takes '
-            'several minutes. Choose one or more programs in the sidebar to narrow it.'
+            'All U.S. institutions with no program chosen is a very large report. It can take a '
+            'minute to appear and is too large to download as a workbook. Choose one or more '
+            'programs in the sidebar to narrow it.'
         )
     with st.spinner('Building the report…'):
         dataset = cached_dataset(key)
@@ -1324,7 +1348,7 @@ def render_results(selections: dict, maps: dict) -> None:
     if n_programs:
         report_rows = len(dataset['completions']['cagr_df']) + len(
             dataset.get('market_view_long_augmented', dataset['completions']['market_view_long']))
-        render_downloads(key, selections, scope_text(selections, maps), report_rows)
+        render_downloads(key, selections, scope_text(selections, maps), report_rows, n_programs)
     else:
         years = dataset['completions']['years_cfg']
         st.info(

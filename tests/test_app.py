@@ -422,6 +422,30 @@ def test_very_large_report_prepares_its_workbook_on_request() -> None:
     assert not [b for b in _pt().button if b.label == 'Prepare Excel workbook']
 
 
+def test_report_past_the_size_limit_offers_no_workbook() -> None:
+    """
+    Writing the all-U.S. workbook stopped the campus copy for lack of memory.
+    Past the limit the page says so and offers neither the workbook nor the
+    button that prepares one.
+    """
+    app = _app_module()
+    assert app.WORKBOOK_MAX_PROGRAMS == 100_000
+    source = (SRC / 'app_v2.py').read_text()
+    assert "os.environ.get('IPEDS_WORKBOOK_MAX_PROGRAMS')" in source
+    body = source[source.index('def cached_workbook('):source.index('# Institution selection')]
+    assert 'with _WORKBOOK_LOCK:' in body, 'one workbook at a time'
+    with _Env(IPEDS_WORKBOOK_MAX_PROGRAMS='10', IPEDS_WORKBOOK_ON_REQUEST_ROWS='10'):
+        at = _fresh(mode='state', st='CA', cip='51.2308')        # 24 programs
+        assert at.tabs, 'the report itself is on screen'
+        assert [d.label for d in at.get('download_button')] == ['Download program brief (Word)']
+        assert not [b for b in at.button if b.label == 'Prepare Excel workbook']
+        notes = [c for c in _captions(at) if c.startswith('This report is too large to download')]
+        assert len(notes) == 1 and '24 programs' in notes[0] and 'the limit is 10' in notes[0], notes
+    # Under the limit nothing changes.
+    assert 'Download Excel workbook' in [d.label for d in _pt().get('download_button')]
+    assert not [c for c in _captions(_pt()) if c.startswith('This report is too large')]
+
+
 def test_brief_file_name_carries_the_report_label() -> None:
     import re
     app = _app_module()
