@@ -5,6 +5,7 @@ Pure functions over the dict that reports.combine.build_combined_dataset
 returns. No Streamlit here, so everything can be tested directly.
 
     programs_found(dataset)        how many programs and institutions matched
+    change_since(first, last)      total change, blank on a first-year base under ten
     headline(dataset)              completions, 5-year change, selected vs national
     trend_frame(dataset)           completions by year, selected vs national (+ index)
     by_program(dataset)            one row per program: completions + labor headline
@@ -20,6 +21,17 @@ from typing import Dict, Iterable, List, Optional, Tuple
 import pandas as pd
 
 US = 'US'
+
+# A percentage change is worked out only when the first year had at least this
+# many completions. Below it one or two graduates move the figure by tens of
+# points (1 → 12 completions is +1100%), so the change is left blank and the
+# counts speak for themselves. One rule for the tiles, the by-program table,
+# the trend line, the size-and-growth table and the Word brief.
+MIN_BASE_FOR_CHANGE = 10
+SMALL_BASE_NOTE = (
+    f'A percentage change is left blank when the first year had fewer than {MIN_BASE_FOR_CHANGE} '
+    'completions: on a base that small, one or two graduates move it by tens of points.'
+)
 
 # U.S. Postal abbreviations → names, for plain-language geography labels.
 STATE_NAMES = {
@@ -50,15 +62,35 @@ def _years(dataset: dict) -> Tuple[int, int, List[int]]:
     return start, end, list(range(start, end + 1))
 
 
-def _change(start: float, end: float) -> float:
-    """Total change start → end as a decimal; NaN when it cannot be computed."""
-    if start is None or end is None or pd.isna(start) or pd.isna(end) or start <= 0:
+def base_too_small(first) -> bool:
+    """True when there were completions in the first year, but fewer than the minimum."""
+    return first is not None and not pd.isna(first) and 0 < first < MIN_BASE_FOR_CHANGE
+
+
+def change_since(first: float, last: float) -> float:
+    """
+    Total change first year → latest year as a decimal. NaN when there is no
+    first-year count, or one under MIN_BASE_FOR_CHANGE.
+    """
+    if first is None or last is None or pd.isna(first) or pd.isna(last) or first < MIN_BASE_FOR_CHANGE:
         return float('nan')
-    return end / start - 1.0
+    return last / first - 1.0
+
+
+def index_to_first_year(values: Iterable[float]) -> Optional[List[float]]:
+    """
+    A series with its first year set to 100, for the trend line. None when the
+    first year is blank or under MIN_BASE_FOR_CHANGE (no line is drawn).
+    """
+    values = list(values)
+    if not values or pd.isna(values[0]) or values[0] < MIN_BASE_FOR_CHANGE:
+        return None
+    return [(v / values[0] * 100.0) if not pd.isna(v) else float('nan') for v in values]
 
 
 def _cagr(start: float, end: float, periods: int) -> float:
-    if start is None or end is None or pd.isna(start) or pd.isna(end) or start <= 0 or end < 0 or periods <= 0:
+    if (start is None or end is None or pd.isna(start) or pd.isna(end)
+            or start < MIN_BASE_FOR_CHANGE or end < 0 or periods <= 0):
         return float('nan')
     return (end / start) ** (1.0 / periods) - 1.0
 
@@ -100,8 +132,8 @@ def trend_frame(dataset: dict) -> pd.DataFrame:
         rows.append({'Year': y, 'Selected': sel, 'National': nat})
     out = pd.DataFrame(rows)
     for col in ('Selected', 'National'):
-        base = out[col].iloc[0] if len(out) else float('nan')
-        out[f'{col} Index'] = (out[col] / base * 100.0) if base and not pd.isna(base) and base > 0 else float('nan')
+        index = index_to_first_year(out[col])
+        out[f'{col} Index'] = index if index is not None else float('nan')
     return out
 
 
@@ -115,7 +147,8 @@ def headline(dataset: dict) -> dict:
         out[key] = {
             'completions': last,
             'start_completions': first,
-            'change': _change(first, last),
+            'small_base': base_too_small(first),
+            'change': change_since(first, last),
             'cagr': _cagr(first, last, end - start),
         }
     sel, nat = out['selected']['completions'], out['national']['completions']
@@ -232,8 +265,8 @@ def by_program(dataset: dict) -> pd.DataFrame:
         rows.append({
             'CIP Code': cip,
             'Program': g['CIPTitle'].iloc[0] if 'CIPTitle' in g.columns else '',
-            cols[2]: tot('', end), cols[3]: _change(tot('', start), tot('', end)),
-            cols[4]: tot('NAT_', end), cols[5]: _change(tot('NAT_', start), tot('NAT_', end)),
+            cols[2]: tot('', end), cols[3]: change_since(tot('', start), tot('', end)),
+            cols[4]: tot('NAT_', end), cols[5]: change_since(tot('NAT_', start), tot('NAT_', end)),
             cols[6]: labor.iloc[0]['Median Annual Wage'] if len(labor) else float('nan'),
             cols[7]: proj.iloc[0]['Projected 10-yr Growth %'] if len(proj) else float('nan'),
             cols[8]: proj.iloc[0]['Annual Openings'] if len(proj) else float('nan'),

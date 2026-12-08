@@ -154,5 +154,48 @@ def test_summary_tables_are_worked_out_once_per_report() -> None:
     assert len(other) < len(first)
 
 
+def _tiny_dataset(rows: list) -> dict:
+    """Just enough of a report for the completions figures: (code, selected first, last, national first, last)."""
+    wide = pd.DataFrame([{'CIPCODE': c, 'CIPTitle': c, 'SUM_CTOTALT_2020': s0, 'SUM_CTOTALT_2021': s1,
+                          'NAT_SUM_CTOTALT_2020': n0, 'NAT_SUM_CTOTALT_2021': n1}
+                         for c, s0, s1, n0, n1 in rows])
+    return {'completions': {'years_cfg': {'cagr_start_year': 2020, 'cagr_end_year': 2021},
+                            'market_view_wide': wide},
+            'primary_state': 'CA', 'vintage': {}}
+
+
+def test_no_percentage_on_a_first_year_base_under_ten() -> None:
+    assert summary.MIN_BASE_FOR_CHANGE == 10
+    assert pd.isna(summary.change_since(1, 12)), '1 to 12 is not shown as +1100%'
+    assert pd.isna(summary.change_since(9, 30))
+    assert abs(summary.change_since(10, 12) - 0.2) < 1e-12, 'ten is enough'
+    assert pd.isna(summary.change_since(0, 5)) and pd.isna(summary.change_since(float('nan'), 5))
+    assert summary.base_too_small(1) and summary.base_too_small(9)
+    assert not summary.base_too_small(10) and not summary.base_too_small(0)
+    assert not summary.base_too_small(float('nan'))
+    assert str(summary.MIN_BASE_FOR_CHANGE) in summary.SMALL_BASE_NOTE
+
+
+def test_tiles_trend_and_table_leave_a_tiny_base_blank() -> None:
+    ds = _tiny_dataset([('01.0508', 40, 50, 1, 12)])
+    head = summary.headline(ds)
+    assert head['national']['small_base'] and pd.isna(head['national']['change'])
+    assert pd.isna(head['national']['cagr']), 'the yearly rate in the tile help is blank too'
+    assert head['national']['start_completions'] == 1 and head['national']['completions'] == 12
+    assert not head['selected']['small_base'] and abs(head['selected']['change'] - 0.25) < 1e-12
+    trend = summary.trend_frame(ds)
+    assert trend['National Index'].isna().all(), 'no line from a base of one'
+    assert list(trend['Selected Index']) == [100.0, 125.0]
+    assert list(trend['National']) == [1, 12], 'the counts themselves stay'
+
+    both = summary.by_program(_tiny_dataset([('01.0508', 40, 50, 1, 12), ('51.2308', 4, 9, 1000, 1100)]))
+    both = both.set_index('CIP Code')
+    assert pd.isna(both.loc['01.0508', 'Change Since 2020 — National'])
+    assert abs(both.loc['01.0508', 'Change Since 2020 — Selected'] - 0.25) < 1e-12
+    assert pd.isna(both.loc['51.2308', 'Change Since 2020 — Selected'])
+    assert abs(both.loc['51.2308', 'Change Since 2020 — National'] - 0.1) < 1e-12
+    assert both.loc['51.2308', '2021 Completions — Selected'] == 9
+
+
 if __name__ == '__main__':
     sys.exit(run_all(globals()))

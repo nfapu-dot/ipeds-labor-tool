@@ -171,5 +171,35 @@ def test_logo_is_optional() -> None:
     assert len(with_text.inline_shapes) == 1   # the chart only
 
 
+def test_tile_line_gives_the_count_instead_of_a_percentage_on_a_tiny_base() -> None:
+    assert brief.change_line(0.119, 1472, 2020) == '+11.9% since 2020'
+    assert brief.change_line(float('nan'), 1, 2020) == 'from 1 in 2020'
+    assert brief.change_line(float('nan'), 0, 2020) == 'n/a since 2020'
+    assert brief.change_line(float('nan'), float('nan'), 2020) == 'n/a since 2020'
+
+
+def test_brief_on_a_tiny_base_says_why_no_percentage_is_shown() -> None:
+    """Every base is 'tiny' when the minimum is raised, so the page can be checked on real data."""
+    from reports import summary
+    ds = _dataset()
+    ordinary = _text(_doc())
+    assert summary.SMALL_BASE_NOTE not in ordinary and 'since 2020' in ordinary
+    kept = summary.MIN_BASE_FOR_CHANGE
+    summary.MIN_BASE_FOR_CHANGE = 10 ** 9
+    try:
+        facts = brief.program_facts(ds, '51.2308')
+        doc = Document(io.BytesIO(brief.brief_bytes(ds, scope='California', prepared=PREPARED)))
+    finally:
+        summary.MIN_BASE_FOR_CHANGE = kept
+    text = _text(doc)
+    start = facts['start_year']
+    assert f"from {facts['selected'][0]:,.0f} in {start}" in text
+    assert f"from {facts['national'][0]:,.0f} in {start}" in text
+    assert f'since {start}' not in text
+    assert summary.SMALL_BASE_NOTE in text
+    assert 'a trend cannot be drawn' in text and len(doc.inline_shapes) <= 1, 'no chart from a tiny base'
+    assert _page_breaks(doc) == 0
+
+
 if __name__ == '__main__':
     sys.exit(run_all(globals()))

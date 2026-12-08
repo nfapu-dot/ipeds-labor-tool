@@ -268,6 +268,25 @@ def test_program_with_no_first_year_has_no_growth_category() -> None:
     assert out.loc['22.2222', 'Category'] == 'Large, slower growth'   # +10% vs +50% for all programs
 
 
+def test_program_with_a_tiny_first_year_has_no_growth_category() -> None:
+    """3 → 40 completions is not called +1233% or 'faster growth'."""
+    ca = {2020: pd.DataFrame({'UNITID': [1, 1, 1], 'CIPCODE': ['11.1111', '22.2222', '33.3333'],
+                              'AWLEVEL': [5, 5, 5], 'CTOTALT': [3, 100, 10], 'IS_CIP_6DIGIT': [True] * 3}),
+          2025: pd.DataFrame({'UNITID': [1, 1, 1], 'CIPCODE': ['11.1111', '22.2222', '33.3333'],
+                              'AWLEVEL': [5, 5, 5], 'CTOTALT': [40, 110, 40], 'IS_CIP_6DIGIT': [True] * 3})}
+    titles = pd.DataFrame({'CIPCODE': ['11.1111', '22.2222', '33.3333'], 'CIPTitle': ['Tiny', 'Old', 'Ten']})
+    out = categories.growth_categories(ca, titles, cip_codes=['11.1111', '22.2222', '33.3333'],
+                                       award_levels=None, start_year=2020, end_year=2025).set_index('CIP Code')
+    assert categories.SMALL_BASE == 'First-year base under 10'
+    assert out.loc['11.1111', 'Category'] == out.loc['11.1111', 'Growth vs Average'] == categories.SMALL_BASE
+    assert pd.isna(out.loc['11.1111', 'Change Since 2020'])
+    assert out.loc['11.1111', '2025 National Completions'] == 40, 'the count itself stays'
+    assert out.loc['11.1111', 'Volume vs Average'] in ('Above average', 'Below average')
+    assert abs(out.loc['33.3333', 'Change Since 2020'] - 3.0) < 1e-12, 'a base of ten is enough'
+    assert out.loc['33.3333', 'Category'].endswith('faster growth')
+    assert out.loc['22.2222', 'Category'].endswith('slower growth')
+
+
 # ---------------------------------------------------------------------------
 # Peer presets, sector filter, shared state
 # ---------------------------------------------------------------------------

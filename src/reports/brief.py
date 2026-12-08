@@ -33,6 +33,7 @@ from docx.oxml.ns import qn
 from docx.shared import Inches, Pt, RGBColor
 
 from labor import occupations as labor_occupations
+from reports import categories as reports_categories
 from reports import summary as reports_summary
 
 # APU brand palette
@@ -68,6 +69,16 @@ def _fmt_pct(v, signed: bool = True) -> str:
     return f'{v:+.1%}' if signed else f'{v:.1%}'
 
 
+def change_line(change: float, first: float, start_year: int) -> str:
+    """
+    The line under a completions tile: the change since the first year, or the
+    first-year count itself when it is too small to carry a percentage.
+    """
+    if reports_summary.base_too_small(first):
+        return f'from {_fmt_int(first)} in {start_year}'
+    return f'{_fmt_pct(change)} since {start_year}'
+
+
 def program_facts(dataset: dict, cip: str) -> dict:
     """Every figure shown on one program's page."""
     cfg = dataset['completions']['years_cfg']
@@ -88,10 +99,7 @@ def program_facts(dataset: dict, cip: str) -> dict:
     national = [total('NAT_', y) for y in years]
 
     def change(series: List[float]) -> float:
-        first, last = series[0], series[-1]
-        if pd.isna(first) or pd.isna(last) or first <= 0:
-            return float('nan')
-        return last / first - 1.0
+        return reports_summary.change_since(series[0], series[-1])
 
     go = reports_summary.growth_openings_rows(dataset)
     go = go[go['CIP Code'] == cip]
@@ -178,6 +186,11 @@ def source_note(dataset: dict, facts: dict) -> str:
             f"{v.get('aggregation_label', 'an employment-weighted average')}. "
         )
     text += 'The sources cover different years and should be read as levels, not compared year to year.'
+    cats = facts['categories']
+    if (reports_summary.base_too_small(facts['selected'][0])
+            or reports_summary.base_too_small(facts['national'][0])
+            or (not cats.empty and (cats['Category'] == reports_categories.SMALL_BASE).any())):
+        text += ' ' + reports_summary.SMALL_BASE_NOTE
     return text
 
 
@@ -311,12 +324,7 @@ def trend_png(facts: dict) -> Optional[bytes]:
     matplotlib.use('Agg')
     import matplotlib.pyplot as plt
 
-    def index(series):
-        base = series[0]
-        if pd.isna(base) or base <= 0:
-            return None
-        return [(v / base * 100.0) if not pd.isna(v) else float('nan') for v in series]
-
+    index = reports_summary.index_to_first_year
     sel, nat = index(facts['selected']), index(facts['national'])
     if sel is None and nat is None:
         return None
@@ -404,12 +412,11 @@ def _add_page(doc, dataset: dict, cip: str, scope: str, prepared: datetime.date,
     # Key figures: two rows of three.
     tiles = doc.add_table(rows=2, cols=3)
     _table_borders(tiles, WHITE)
-    since = f'since {start}'
     cells = tiles.rows[0].cells
     _tile(cells[0], f'{end} COMPLETIONS, SELECTED INSTITUTIONS', _fmt_int(f['selected'][-1]),
-          f"{_fmt_pct(f['selected_change'])} {since}")
+          change_line(f['selected_change'], f['selected'][0], start))
     _tile(cells[1], f'{end} COMPLETIONS, NATIONAL', _fmt_int(f['national'][-1]),
-          f"{_fmt_pct(f['national_change'])} {since}")
+          change_line(f['national_change'], f['national'][0], start))
     _tile(cells[2], 'SELECTED SHARE OF NATIONAL', _fmt_pct(f['share'], signed=False), f'{end} completions')
     cells = tiles.rows[1].cells
     us = f['us'] or {}
@@ -436,7 +443,8 @@ def _add_page(doc, dataset: dict, cip: str, scope: str, prepared: datetime.date,
     if png:
         p.add_run().add_picture(io.BytesIO(png), width=Inches(3.6))
     else:
-        _run(p, 'No completions in the first year; a trend cannot be drawn.', size=9, color=DARK_GRAY)
+        _run(p, f'Fewer than {reports_summary.MIN_BASE_FOR_CHANGE} completions in the first year; '
+                'a trend cannot be drawn.', size=9, color=DARK_GRAY)
 
     p = right.paragraphs[0]
     _tight(p, before=7, after=2)
@@ -454,9 +462,11 @@ def _add_page(doc, dataset: dict, cip: str, scope: str, prepared: datetime.date,
             _tight(p, after=2)
             _run(p, f"{row['Award Level']}: ", size=9, bold=True)
             _run(p, f"{row['Category']}. ", size=9)
+            own_change = row[f'Change Since {start}']
+            growth = (f"change {_fmt_pct(own_change)} against " if not pd.isna(own_change)
+                      else 'no change shown; ')
             _run(p, f"{_fmt_int(row[nat_col])} national completions against an average of "
-                    f"{_fmt_int(row['Average Program'])} per program; change "
-                    f"{_fmt_pct(row[f'Change Since {start}'])} against "
+                    f"{_fmt_int(row['Average Program'])} per program; {growth}"
                     f"{_fmt_pct(row['All-Program Change'])} for all programs at this level.",
                  size=8.5, color=DARK_GRAY)
     p = right.add_paragraph()

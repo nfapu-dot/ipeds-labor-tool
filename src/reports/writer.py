@@ -37,6 +37,7 @@ from openpyxl.worksheet.worksheet import Worksheet
 from reporter import AWLEVEL_LABELS, assemble_workbook, workbook_path  # type: ignore[import-not-found]
 
 from labor import occupations as labor_occupations
+from reports import summary as reports_summary
 from reports.labels import rename_for_display
 
 
@@ -217,6 +218,9 @@ def _write_disclosure(
         ('Wages and growth combined across occupations by', vintage.get('aggregation_label', '')),
         ('Openings', 'Summed across the occupations counted; whole jobs per year'),
         ('Occupations counted toward openings', counted_text),
+        ('Change since the first year (Growth_Categories sheet)',
+         reports_summary.SMALL_BASE_NOTE + ' CAGR columns on the other sheets are yearly rates '
+         'and sit beside the yearly counts they come from.'),
         ('Releases last compared with publishers', vintage.get('checked', '') or 'Not recorded'),
     ]
     for k, v in rows:

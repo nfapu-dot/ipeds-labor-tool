@@ -739,6 +739,11 @@ def render_summary_tab(dataset: dict) -> None:
         'Selected share of national', _pct(head['share_of_national'], signed=False), border=True,
         help=f'Selected completions as a share of national completions in {end}.',
     )
+    small = [f"{name} completions were {_num(group['start_completions'])} in {start}"
+             for name, group in (('selected', sel), ('national', nat)) if group['small_base']]
+    if small:
+        st.caption(f"No change since {start} is shown where {' and '.join(small)}: fewer than "
+                   f'{reports_summary.MIN_BASE_FOR_CHANGE} is too few for a percentage to mean much.')
     if labor:
         us = labor['national']
         st_row = labor['state'] or us
@@ -778,7 +783,8 @@ def render_summary_tab(dataset: dict) -> None:
         if trend['Selected Index'].notna().any() or trend['National Index'].notna().any():
             st.altair_chart(trend_chart(trend, start), **CHART_FULL_WIDTH)
         else:
-            st.info('No completions in the first year, so a trend line cannot be drawn.')
+            st.info(f'Fewer than {reports_summary.MIN_BASE_FOR_CHANGE} completions in the first year, '
+                    'so a trend line cannot be drawn.')
     with right:
         st.markdown('**Completions by year**')
         show_table(
@@ -807,7 +813,8 @@ def render_summary_tab(dataset: dict) -> None:
         + 'They cover the programs and award levels in your filters. "Selected" is the '
         'institutions you chose; "National" is every U.S. institution.',
         f'**Change since {start}** is the total change over the five reporting years, not a '
-        'yearly rate.',
+        'yearly rate. ' + reports_summary.SMALL_BASE_NOTE + ' The trend line is not drawn for '
+        'that group either; the counts are in the table beside the chart.',
         '**Wages** come from a different year than completions, and **projections** look ten '
         'years ahead from their own base year. Compare levels, not year-to-year movement, '
         'across sources.',
@@ -964,7 +971,8 @@ def render_market_tab(dataset: dict) -> None:
     how_to_read([
         '**Size** compares a program\'s national completions with the average program at the same '
         'award level. **Growth** compares its change with the change in all completions at that '
-        'level. "Slower" includes shrinking while the average grows.',
+        'level. "Slower" includes shrinking while the average grows. '
+        + reports_summary.SMALL_BASE_NOTE,
         'Each program and award level has up to three rows for the selected institutions and '
         'three for the nation.',
         '**Completions** — awards conferred.',
@@ -1172,6 +1180,8 @@ def render_notes_tab(dataset: dict) -> None:
         'Completions count awards by the institutions selected; openings count jobs located in '
         'the geography. Graduates move, so the two are not a closed system.',
         'Counts below 3 are suppressed by NCES and stay blank.',
+        reports_summary.SMALL_BASE_NOTE + ' This applies to "Change since" figures and the trend '
+        'line. CAGR columns are yearly rates and sit beside the yearly counts they come from.',
     ])
     with st.expander('Completions compared with openings: full caveat'):
         st.write(dataset.get('saturation_caveat', ''))
@@ -1311,9 +1321,18 @@ def render_results(selections: dict, maps: dict) -> None:
     )
     st.caption(scope_text(selections, maps))
 
-    report_rows = len(dataset['completions']['cagr_df']) + len(
-        dataset.get('market_view_long_augmented', dataset['completions']['market_view_long']))
-    render_downloads(key, selections, scope_text(selections, maps), report_rows)
+    if n_programs:
+        report_rows = len(dataset['completions']['cagr_df']) + len(
+            dataset.get('market_view_long_augmented', dataset['completions']['market_view_long']))
+        render_downloads(key, selections, scope_text(selections, maps), report_rows)
+    else:
+        years = dataset['completions']['years_cfg']
+        st.info(
+            'None of the selected institutions reported completions in '
+            f"{'this program' if len(selections.get('cip_codes') or []) == 1 else 'these programs'} "
+            f"from {years['cagr_start_year']} to {years['cagr_end_year']}, so there is no workbook "
+            'or brief to download. National and labor figures are below for reference.'
+        )
 
     tabs = st.tabs(TAB_NAMES)
     with tabs[0]:

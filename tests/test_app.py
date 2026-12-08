@@ -438,5 +438,46 @@ def test_program_with_no_occupation_link_says_so() -> None:
     assert any('links these programs to no occupation' in w.value for w in at.warning)
 
 
+def test_no_downloads_when_no_programs_are_found() -> None:
+    at = _fresh(mode='state', st='CA', cip='01.0508')
+    heads = [m.value for m in at.markdown if '<h2' in m.value]
+    assert heads and heads[0].startswith("<h2 style='margin-bottom: 0;'>0 programs found"), heads
+    assert not at.get('download_button'), 'nothing to download from an empty report'
+    assert not [b for b in at.button if b.label == 'Prepare Excel workbook']
+    assert any('no workbook or brief to download' in i.value for i in at.info)
+    assert len(at.tabs) == 5, 'national and labor figures are still shown'
+    # A report with programs keeps both downloads.
+    assert len(_pt().get('download_button')) == 2
+
+
+def test_no_change_is_shown_on_a_tiny_base() -> None:
+    """
+    Every base is 'tiny' when the minimum is raised, so the page can be checked
+    on real data. The selection is one no other check uses: reports are kept.
+    """
+    from reports import summary
+    kept = summary.MIN_BASE_FOR_CHANGE
+    summary.MIN_BASE_FOR_CHANGE = 10 ** 9
+    try:
+        at = _fresh(mode='state', st='CA', cip='51.0912')
+    finally:
+        summary.MIN_BASE_FOR_CHANGE = kept
+    tiles = [m for m in at.metric if 'completions,' in m.label]
+    assert len(tiles) == 2 and not any(m.delta for m in tiles), [(m.label, m.delta) for m in tiles]
+    assert all(m.value not in ('', 'n/a') for m in tiles), 'the counts themselves stay'
+    notes = [c for c in _captions(at) if c.startswith('No change since')]
+    assert len(notes) == 1, notes
+    assert 'selected completions were' in notes[0] and 'national completions were' in notes[0], notes
+    assert any('a trend line cannot be drawn' in i.value for i in at.info)
+    assert not _charts(at)
+
+    # Where the base is large the change is shown as before, with no such note.
+    pt = _pt()
+    assert all('since' in m.delta for m in pt.metric if 'completions,' in m.label)
+    assert not any(c.startswith('No change since') for c in _captions(pt))
+    # The rule is stated on the Summary, Market and Notes tabs.
+    assert (SRC / 'app_v2.py').read_text().count('reports_summary.SMALL_BASE_NOTE') == 3
+
+
 if __name__ == '__main__':
     sys.exit(run_all(globals()))

@@ -145,6 +145,13 @@ majors awarded, and a double major is counted under both programs.
 file wherever one exists; a year still on its provisional release is named as provisional
 everywhere it appears.
 
+**No percentage on a tiny base.** "Change since" the first year is left blank, and no trend
+line is drawn, when the first year had fewer than 10 completions (1 to 12 completions would
+read as +1100%). The counts themselves are always shown. The size-and-growth table labels
+such a program "First-year base under 10". The cutoff is `MIN_BASE_FOR_CHANGE` in
+`src/reports/summary.py`. The yearly growth rate (CAGR) on the Institutions and Market tabs
+is not affected: it sits beside the yearly counts it comes from.
+
 **Two counts of institutions.** "Conferring awards" means at least one completion that year.
 "Reporting the program" includes programs with no graduates yet, which catches new programs
 before their first class finishes.

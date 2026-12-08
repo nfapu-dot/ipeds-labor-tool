@@ -18,7 +18,10 @@ and a four-way category from the two:
 
 "Slower" means slower than the all-program change, which includes shrinking
 while the average grows. A program with no completions in the first year has
-no growth rate and is labeled "No first-year base".
+no growth rate and is labeled "No first-year base". One with fewer than ten
+(reports.summary.MIN_BASE_FOR_CHANGE) has no growth rate either, because a
+percentage on a base that small misleads; it is labeled "First-year base
+under 10".
 
 The all-program change is the change in the total, so large programs weigh
 more — it is the growth of awards at that level, not the average of each
@@ -30,7 +33,10 @@ from typing import Dict, Iterable, Optional
 
 import pandas as pd
 
+from reports.summary import MIN_BASE_FOR_CHANGE, change_since
+
 NO_BASE = 'No first-year base'
+SMALL_BASE = f'First-year base under {MIN_BASE_FOR_CHANGE}'
 
 
 def national_program_totals(ca_dict: Dict[int, pd.DataFrame], year: int) -> pd.DataFrame:
@@ -103,13 +109,15 @@ def growth_categories(
     rows = []
     for r in sel.itertuples(index=False):
         has_base = pd.notna(r.start) and r.start > 0
-        change = (r.completions / r.start - 1.0) if has_base else float('nan')
+        change = change_since(r.start, r.completions)
         large = r.completions >= r.avg_program
         volume = 'Above average' if large else 'Below average'
-        if has_base and pd.notna(r.all_change):
+        if pd.notna(change) and pd.notna(r.all_change):
             faster = change >= r.all_change
             growth = 'Faster than average' if faster else 'Slower than average'
             category = f"{'Large' if large else 'Small'}, {'faster' if faster else 'slower'} growth"
+        elif has_base and pd.isna(change):
+            growth, category = SMALL_BASE, SMALL_BASE
         else:
             growth, category = NO_BASE, NO_BASE
         level = int(r.AWLEVEL)

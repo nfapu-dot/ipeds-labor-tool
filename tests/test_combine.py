@@ -298,6 +298,14 @@ def test_saturation_caveat_in_disclosure() -> None:
         assert token in text, f'disclosure missing saturation caveat token: {token!r}'
 
 
+def test_disclosure_states_the_small_base_rule() -> None:
+    from reports import summary
+    disc = _sheet(MAIN_ARGS, 'Disclosure', header=None)
+    text = ' '.join(str(v) for v in disc.values.ravel() if isinstance(v, str))
+    assert summary.SMALL_BASE_NOTE in text
+    assert 'Change since the first year (Growth_Categories sheet)' in text
+
+
 def test_disclosure_vintages_match_the_loaded_data() -> None:
     """Every vintage on the Disclosure sheet must be what the loaders actually read."""
     from labor.loaders import census, edd, oews, projections

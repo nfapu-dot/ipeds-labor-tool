@@ -135,10 +135,10 @@ def join_completions(
     else:
         merged['CIPTitle'] = pd.NA
 
-    unmatched_uids = sorted({
-        int(u) for u in unique_unitids
-        if u not in set(metadata_df['UNITID'].dropna().astype(int))
-    })
+    # Build the list of known institutions once, not once per institution
+    # checked: on a statewide selection that was most of the time a report took.
+    known_unitids = set(metadata_df['UNITID'].dropna().astype(int))
+    unmatched_uids = sorted({int(u) for u in unique_unitids if u not in known_unitids})
 
     if not quiet:
         console.log(
